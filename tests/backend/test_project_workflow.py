@@ -206,10 +206,11 @@ def main():
     passed = 0
     total = len(results)
     
+    reset = "\033[0m"
     for test_name, result in results.items():
         status = "✓ PASS" if result else "✗ FAIL"
         color = "\033[92m" if result else "\033[91m"
-        print(f"{color}{status}{'\033[0m'} {test_name}")
+        print(f"{color}{status}{reset} {test_name}")
         if result:
             passed += 1
     

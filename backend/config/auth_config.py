@@ -15,17 +15,20 @@ class AuthConfig:
     issuer: str = ""
     audience: str = "authenticated"
     jwks_url: str = ""
-    algorithms: Tuple[str, ...] = ("ES256", "RS256")
+    algorithms: Tuple[str, ...] = ("HS256",)
     jwt_secret: Optional[str] = field(default=None, repr=False)
 
     @property
     def is_configured(self) -> bool:
-        asymmetric_configured = bool(self.issuer and self.jwks_url)
-        symmetric_configured = "HS256" in self.algorithms and bool(self.jwt_secret)
         issuer_url = urlparse(self.issuer)
+        valid_issuer = issuer_url.scheme in {"http", "https"} and bool(issuer_url.netloc)
         jwks_url = urlparse(self.jwks_url)
-        valid_urls = all(parsed.scheme in {"http", "https"} and parsed.netloc for parsed in (issuer_url, jwks_url))
-        return bool(valid_urls and self.audience and (asymmetric_configured or symmetric_configured))
+        valid_jwks = jwks_url.scheme in {"http", "https"} and bool(jwks_url.netloc)
+
+        has_asymmetric = any(alg in {"ES256", "RS256"} for alg in self.algorithms)
+        asymmetric_configured = has_asymmetric and valid_issuer and valid_jwks
+        symmetric_configured = "HS256" in self.algorithms and valid_issuer and bool(self.jwt_secret)
+        return bool(self.audience and (asymmetric_configured or symmetric_configured))
 
 
 def load_auth_config() -> AuthConfig:
@@ -35,14 +38,14 @@ def load_auth_config() -> AuthConfig:
     jwks_url = os.getenv("SUPABASE_JWKS_URL", "").strip() or (
         f"{issuer}/.well-known/jwks.json" if issuer else ""
     )
-    raw_algorithms = os.getenv("SUPABASE_JWT_ALGORITHMS", "ES256,RS256")
+    raw_algorithms = os.getenv("SUPABASE_JWT_ALGORITHMS", "HS256")
     algorithms = tuple(
         algorithm.strip().upper()
         for algorithm in raw_algorithms.split(",")
         if algorithm.strip() and algorithm.strip().upper() in SUPPORTED_JWT_ALGORITHMS
     )
     if not algorithms:
-        algorithms = ("ES256", "RS256")
+        algorithms = ("HS256",)
 
     # Reject obviously malformed public configuration early without logging values.
     parsed_url = urlparse(supabase_url) if supabase_url else None

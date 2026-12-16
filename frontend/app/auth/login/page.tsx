@@ -3,8 +3,11 @@
 import Link from 'next/link';
 import { FormEvent, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { StatusBanner } from '@/components/ui/status-banner';
+import { AuthShell } from '@/components/auth/AuthShell';
 import { useAuth } from '@/lib/auth/auth-context';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -30,11 +33,16 @@ export default function LoginPage() {
 
   if (loading) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-gray-50 px-4 py-16 dark:bg-gray-950">
-        <div className="flex flex-col items-center space-y-3">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
-          <p className="text-sm text-gray-500 dark:text-gray-400">Loading session...</p>
-        </div>
+      <main
+        id="main-content"
+        className="flex min-h-screen flex-col items-center justify-center bg-background px-4"
+        aria-busy="true"
+      >
+        <div
+          className="h-7 w-7 animate-spin rounded-full border-2 border-border border-t-primary"
+          aria-hidden="true"
+        />
+        <p className="mt-3 text-sm text-muted-foreground">Loading session...</p>
       </main>
     );
   }
@@ -73,102 +81,118 @@ export default function LoginPage() {
         router.push('/dashboard');
       }
     } catch {
-      setError('An unexpected error occurred. Please try again.');
+      setError('An unexpected error occurred while signing in. Please try again.');
       setSubmitting(false);
     }
   }
 
   return (
-    <main className="min-h-screen bg-gray-50 px-4 py-16 dark:bg-gray-950">
-      <Card className="mx-auto max-w-md">
-        <CardHeader>
-          <CardTitle>Sign in</CardTitle>
-          <CardDescription>Access your AI Career Advisor profile.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {!configured && (
-            <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-              Authentication is not configured in this environment.
-            </p>
-          )}
-          <form className="space-y-4" onSubmit={handleSubmit} noValidate>
-            <div>
-              <label className="block text-sm font-medium" htmlFor="login-email">
-                Email
-              </label>
-              <input
-                id="login-email"
-                className="mt-1 w-full rounded-md border px-3 py-2 text-sm bg-white dark:bg-gray-900 dark:border-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-950"
-                type="email"
-                autoComplete="email"
-                value={email}
-                disabled={!configured || submitting}
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? 'login-error' : undefined}
-                onChange={(event) => {
-                  setEmail(event.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder="name@example.com"
-                required
-              />
-            </div>
-            <div>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <label className="block text-sm font-medium" htmlFor="login-password">
-                    Password
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showPassword ? 'Hide' : 'Show'}
-                  </button>
-                </div>
-                <Link
-                  className="text-xs text-blue-600 hover:underline dark:text-blue-400"
-                  href="/auth/forgot-password"
-                >
-                  Forgot password?
-                </Link>
-              </div>
-              <input
-                id="login-password"
-                className="mt-1 w-full rounded-md border px-3 py-2 text-sm bg-white dark:bg-gray-900 dark:border-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-950"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
-                value={password}
-                disabled={!configured || submitting}
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? 'login-error' : undefined}
-                onChange={(event) => {
-                  setPassword(event.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder="Enter your password"
-                required
-              />
-            </div>
-            {error && (
-              <p id="login-error" className="text-sm text-red-600 dark:text-red-400" role="alert">
-                {error}
-              </p>
-            )}
-            <Button className="w-full" type="submit" disabled={!configured || submitting}>
-              {submitting ? 'Signing in...' : 'Sign in'}
-            </Button>
-          </form>
-          <p className="mt-6 text-sm text-gray-600 dark:text-gray-400">
-            New here?{' '}
-            <Link className="text-blue-600 underline dark:text-blue-400" href="/auth/signup">
-              Create an account
+    <AuthShell
+      title="Sign in"
+      description="Access your saved resume analyses, JDxR comparisons, and career workspace."
+      footer={
+        <p>
+          New to AI Career Advisor?{' '}
+          <Link
+            href="/auth/signup"
+            className="font-medium text-primary underline-offset-4 hover:underline"
+          >
+            Create an account
+          </Link>
+        </p>
+      }
+    >
+      {!configured && (
+        <div className="mb-5">
+          <StatusBanner tone="warning">
+            Authentication is not configured in this environment. Set Supabase environment variables
+            to enable sign-in.
+          </StatusBanner>
+        </div>
+      )}
+
+      <form className="space-y-4" onSubmit={handleSubmit} noValidate>
+        <div className="space-y-1.5">
+          <label className="block text-sm font-medium text-foreground" htmlFor="login-email">
+            Email address
+          </label>
+          <Input
+            id="login-email"
+            type="email"
+            autoComplete="email"
+            value={email}
+            disabled={!configured || submitting}
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? 'login-error' : undefined}
+            onChange={(event) => {
+              setEmail(event.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="name@example.com"
+            required
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <label className="block text-sm font-medium text-foreground" htmlFor="login-password">
+              Password
+            </label>
+            <Link
+              href="/auth/forgot-password"
+              className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+            >
+              Forgot password?
             </Link>
-          </p>
-        </CardContent>
-      </Card>
-    </main>
+          </div>
+          <div className="relative">
+            <Input
+              id="login-password"
+              type={showPassword ? 'text' : 'password'}
+              autoComplete="current-password"
+              value={password}
+              disabled={!configured || submitting}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'login-error' : undefined}
+              onChange={(event) => {
+                setPassword(event.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="Enter your password"
+              className="pr-10"
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {showPassword ? (
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Eye className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <StatusBanner tone="error" role="alert">
+            <span id="login-error">{error}</span>
+          </StatusBanner>
+        )}
+
+        <Button
+          className="w-full"
+          size="lg"
+          type="submit"
+          disabled={!configured || submitting}
+          isLoading={submitting}
+        >
+          {submitting ? 'Signing in...' : 'Sign in'}
+        </Button>
+      </form>
+    </AuthShell>
   );
 }

@@ -632,6 +632,29 @@ class TestPhase4BResumeApi(unittest.TestCase):
             r = session.scalar(select(Resume).where(Resume.id == resume_id))
             self.assertIsNotNone(r)
 
+    # -------------------------------------------------------------------------
+    # 16. Database failure during deletion does not leak raw internal error
+    # -------------------------------------------------------------------------
+    def test_16_resume_deletion_database_failure_does_not_leak_internal_error(self):
+        files = {
+            "file": ("safe_err.docx", BytesIO(self.docx_bytes), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        }
+        upload_res = self.client.post("/api/v1/resumes", files=files, headers=self.auth_headers("user-one"))
+        self.assertEqual(201, upload_res.status_code)
+        resume_id = upload_res.json()["file_id"]
+
+        sensitive_internal_error = "psycopg2.OperationalError: password authentication failed for internal_db_host"
+        with patch(
+            "api.v1.resumes.resume_repository.delete_resume_with_cleanup_intent",
+            side_effect=RuntimeError(sensitive_internal_error),
+        ):
+            del_res = self.client.delete(f"/api/v1/resumes/{resume_id}", headers=self.auth_headers("user-one"))
+            self.assertEqual(500, del_res.status_code)
+            body = del_res.json()
+            self.assertEqual("Database deletion failed. Please try again.", body.get("detail"))
+            self.assertNotIn("internal_db_host", del_res.text)
+            self.assertNotIn("psycopg2", del_res.text)
+
 
 if __name__ == "__main__":
     unittest.main()

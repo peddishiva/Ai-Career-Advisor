@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 
-export default function SettingsPage() {
+export default function SettingsRedirectPage() {
   const router = useRouter();
 
   useEffect(() => {
@@ -11,8 +11,16 @@ export default function SettingsPage() {
   }, [router]);
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-gray-50 px-4 py-12 text-center text-sm text-gray-500 dark:bg-gray-950 dark:text-gray-400">
-      <p>Redirecting to profile...</p>
+    <main
+      id="main-content"
+      className="flex min-h-screen flex-col items-center justify-center bg-background px-4"
+      aria-busy="true"
+    >
+      <div
+        className="h-7 w-7 animate-spin rounded-full border-2 border-border border-t-primary"
+        aria-hidden="true"
+      />
+      <p className="mt-3 text-sm text-muted-foreground">Opening Profile &amp; Settings...</p>
     </main>
   );
 }

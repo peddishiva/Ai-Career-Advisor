@@ -1,20 +1,25 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  swcMinify: true,
   images: {
-    domains: ['images.unsplash.com', 'avatars.githubusercontent.com'],
+    remotePatterns: [
+      {
+        protocol: 'https',
+        hostname: 'images.unsplash.com',
+      },
+      {
+        protocol: 'https',
+        hostname: 'avatars.githubusercontent.com',
+      },
+    ],
     formats: ['image/avif', 'image/webp'],
     minimumCacheTTL: 60 * 60 * 24 * 30, // 30 days
     unoptimized: process.env.NODE_ENV !== 'production', // Only optimize in production
   },
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: false,
   },
-  // Vercel handles output automatically
+  // Standard Next.js output (compatible with `next start`, `preview`, and Vercel)
   // Disable source maps for faster builds
   productionBrowserSourceMaps: false,
   // Configure build output
@@ -28,18 +33,9 @@ const nextConfig = {
   httpAgentOptions: {
     keepAlive: true,
   },
-  // Enable webpack optimizations
-  webpack: (config, { isServer }) => {
-    if (!isServer) {
-      // Don't include certain modules in the client build
-      config.resolve.fallback = {
-        ...config.resolve.fallback,
-        fs: false,
-        net: false,
-        tls: false,
-      };
-    }
-    return config;
+  // Prevent Next.js 16 dev hydration from stalling on HMR WebSocket when WS is unavailable
+  experimental: {
+    reactDebugChannel: false,
   },
 };
 

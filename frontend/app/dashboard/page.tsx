@@ -1,600 +1,421 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import * as React from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import {
-  BarChart3,
-  BookOpen,
+  ArrowLeftRight,
+  ArrowRight,
   Briefcase,
   FileText,
-  FileUp,
-  LayoutDashboard,
-  LogOut,
-  Menu,
-  Sparkles,
-  Target,
-  User,
-  X,
-  ArrowRight,
-  CheckCircle2,
-  AlertCircle,
-  ExternalLink,
+  Settings,
+  Upload,
 } from 'lucide-react';
+import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
+import { AppShell } from '@/components/layout/AppShell';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { StatusBanner } from '@/components/ui/status-banner';
 import { useAuth } from '@/lib/auth/auth-context';
-import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
-import { authenticatedApiRequest } from '@/lib/api/api-client';
+import { ApiError, authenticatedApiRequest } from '@/lib/api/api-client';
+import {
+  normalizeDeterministicAnalysis,
+  selectActiveResume,
+  type NormalizedAnalysis,
+  type ResumeDetailRecord,
+  type ResumeSummaryRecord,
+} from '@/lib/api/contracts';
+
+interface ProfileRecord {
+  user_id?: string;
+  id?: string;
+  email?: string;
+  display_name?: string | null;
+}
+
+function formatDate(iso?: string): string {
+  if (!iso) return 'Recently uploaded';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return 'Recently uploaded';
+  return parsed.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
 
 function DashboardContent() {
-  const router = useRouter();
-  const { user, signOut, loading: authLoading } = useAuth();
-  const [analysisData, setAnalysisData] = useState<any>(null);
-  const [savedJobsCount, setSavedJobsCount] = useState<number>(0);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const { user } = useAuth();
+  const [profile, setProfile] = React.useState<ProfileRecord | null>(null);
+  const [resumes, setResumes] = React.useState<ResumeSummaryRecord[]>([]);
+  const [activeResume, setActiveResume] = React.useState<ResumeSummaryRecord | null>(null);
+  const [analysis, setAnalysis] = React.useState<NormalizedAnalysis | null>(null);
+  const [loadingData, setLoadingData] = React.useState(true);
+  const [apiError, setApiError] = React.useState<string | null>(null);
 
-  useEffect(() => {
-    setMounted(true);
-    if (authLoading) return;
+  React.useEffect(() => {
+    let active = true;
+
+    async function loadDashboard() {
+      setLoadingData(true);
+      setApiError(null);
+
+      try {
+        const [profileRes, resumesRes] = await Promise.allSettled([
+          authenticatedApiRequest<ProfileRecord>('/api/v1/profile'),
+          authenticatedApiRequest<ResumeSummaryRecord[]>('/api/v1/resumes'),
+        ]);
+
+        if (!active) return;
+
+        if (profileRes.status === 'fulfilled' && profileRes.value) {
+          setProfile(profileRes.value);
+        }
+
+        if (resumesRes.status === 'fulfilled') {
+          const list = Array.isArray(resumesRes.value) ? resumesRes.value : [];
+          setResumes(list);
+          const selected = selectActiveResume(list);
+          setActiveResume(selected);
+
+          if (selected) {
+            try {
+              const detail = await authenticatedApiRequest<ResumeDetailRecord>(
+                `/api/v1/resumes/${encodeURIComponent(selected.id)}`
+              );
+              if (!active) return;
+              setAnalysis(
+                normalizeDeterministicAnalysis(detail.analysis, {
+                  resumeId: detail.id,
+                  filename: detail.filename,
+                })
+              );
+            } catch (detailErr) {
+              if (!active) return;
+              setAnalysis(null);
+              if (detailErr instanceof ApiError && detailErr.status === 401) {
+                setApiError('Your session has expired. Please sign in again.');
+              } else {
+                setApiError(
+                  detailErr instanceof Error
+                    ? detailErr.message
+                    : 'Unable to load the selected resume analysis right now.'
+                );
+              }
+            }
+          } else {
+            setAnalysis(null);
+          }
+        } else {
+          setResumes([]);
+          setActiveResume(null);
+          setAnalysis(null);
+          const reason = resumesRes.reason;
+          if (reason instanceof ApiError && reason.status === 401) {
+            setApiError('Your session has expired. Please sign in again.');
+          } else if (reason instanceof ApiError && reason.status === 503) {
+            setApiError(reason.message);
+          } else {
+            setApiError(
+              'Unable to reach the backend API right now. Saved resumes will appear once the API server is available.'
+            );
+          }
+        }
+      } catch (err) {
+        if (active) {
+          setResumes([]);
+          setActiveResume(null);
+          setAnalysis(null);
+          setApiError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load workspace data from the backend API. Please verify your connection.'
+          );
+        }
+      } finally {
+        if (active) setLoadingData(false);
+      }
+    }
 
     if (user) {
-      // Authenticated user: load active resume analysis from API
-      authenticatedApiRequest<any[]>('/api/v1/resumes')
-        .then(async (resumes) => {
-          if (Array.isArray(resumes) && resumes.length > 0) {
-            const active = resumes.find((r) => r.is_active) || resumes[0];
-            const detail = await authenticatedApiRequest<any>(`/api/v1/resumes/${active.id}`);
-            if (detail?.analysis) {
-              setAnalysisData(detail.analysis);
-              return;
-            }
-          }
-          setAnalysisData(null);
-        })
-        .catch(() => {
-          setAnalysisData(null);
-        });
-    } else {
-      try {
-        const storedAnalysis = localStorage.getItem('resumeAnalysis');
-        if (storedAnalysis) {
-          setAnalysisData(JSON.parse(storedAnalysis));
-        }
-      } catch {
-        setAnalysisData(null);
-      }
+      void loadDashboard();
     }
 
-    try {
-      const storedSaved = localStorage.getItem('savedJobs');
-      if (storedSaved) {
-        const parsed = JSON.parse(storedSaved);
-        if (Array.isArray(parsed)) {
-          setSavedJobsCount(parsed.length);
-        }
-      }
-    } catch {
-      setSavedJobsCount(0);
-    }
-  }, [user, authLoading]);
-
-  const handleSignOut = async () => {
-    await signOut();
-    router.replace('/auth/login');
-  };
-
-  const displayName = useMemo(() => {
-    if (!user) return 'User';
-    return (
-      (user.user_metadata?.display_name as string) ||
-      (user.user_metadata?.full_name as string) ||
-      user.email?.split('@')[0] ||
-      'User'
-    );
+    return () => {
+      active = false;
+    };
   }, [user]);
 
-  // Extract real metrics if analysis exists
-  const realFitScore = analysisData?.overall_insights?.fit_score ?? analysisData?.overall_score ?? null;
-  const realSkillCoverage = analysisData?.metrics?.skill_coverage ?? null;
-  const realRoleMatches = Array.isArray(analysisData?.role_matches) ? analysisData.role_matches : [];
-  const realSkills = Array.isArray(analysisData?.skill_strengths)
-    ? analysisData.skill_strengths
-    : Array.isArray(analysisData?.extracted_skills)
-      ? analysisData.extracted_skills.map((s: string) => ({ name: s, level: 80 }))
-      : [];
-  const realNextActions = Array.isArray(analysisData?.next_actions)
-    ? analysisData.next_actions
-    : Array.isArray(analysisData?.overall_insights?.highlights)
-      ? analysisData.overall_insights.highlights.map((h: string) => ({ title: 'Key Insight', description: h }))
-      : [];
+  const displayName =
+    profile?.display_name?.trim() ||
+    (typeof user?.user_metadata?.display_name === 'string' &&
+      user.user_metadata.display_name.trim()) ||
+    user?.email?.split('@')[0] ||
+    'there';
 
-  const resumeFilename = analysisData?.metadata?.filename || null;
+  const latestResume = activeResume;
+  const score = analysis?.score ?? null;
+  const skills = analysis?.skills ?? [];
+  const skillsCount = analysis?.skillsCount ?? skills.length;
+  const roles = analysis?.roleMatches ?? [];
+  const actions = analysis?.nextActions ?? [];
 
   return (
-    <div className="flex min-h-screen bg-gray-50 dark:bg-gray-950">
-      {/* Mobile Sidebar Overlay */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-40 bg-black/50 md:hidden"
-          onClick={() => setMobileMenuOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-
-      {/* Sidebar (Desktop and Mobile Drawer) */}
-      <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-gray-200 bg-white transition-transform duration-200 dark:border-gray-800 dark:bg-gray-900 md:static md:translate-x-0 ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-        aria-label="Sidebar navigation"
-      >
-        <div className="flex h-16 items-center justify-between border-b border-gray-200 px-4 dark:border-gray-800">
-          <Link
-            href="/"
-            className="flex items-center gap-2 hover:opacity-85 transition-opacity"
-            onClick={() => setMobileMenuOpen(false)}
-          >
-            <BookOpen className="h-6 w-6 text-blue-600 dark:text-blue-500" />
-            <span className="text-lg font-bold text-gray-900 dark:text-white">AI Career Advisor</span>
-          </Link>
-          <button
-            type="button"
-            className="p-1 rounded-md text-gray-500 hover:text-gray-900 md:hidden dark:text-gray-400 dark:hover:text-white"
-            onClick={() => setMobileMenuOpen(false)}
-            aria-label="Close navigation menu"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <nav className="flex-1 space-y-1 px-3 py-4">
-          <Link
-            href="/dashboard"
-            onClick={() => setMobileMenuOpen(false)}
-            className="flex items-center px-3 py-2 text-sm font-medium text-blue-600 bg-blue-50 rounded-md dark:bg-blue-900/30 dark:text-blue-400"
-          >
-            <LayoutDashboard className="w-5 h-5 mr-3 text-blue-600 dark:text-blue-400" />
-            Dashboard
-          </Link>
-          <Link
-            href="/#upload"
-            onClick={() => setMobileMenuOpen(false)}
-            className="flex items-center px-3 py-2 text-sm font-medium text-gray-700 rounded-md dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
-          >
-            <FileUp className="w-5 h-5 mr-3 text-gray-500 dark:text-gray-400" />
+    <AppShell
+      title="Dashboard"
+      subtitle={`Welcome back, ${displayName}. Review your deterministic resume metrics and move directly into targeted role comparisons.`}
+      action={
+        <Button asChild size="sm">
+          <Link href="/#upload">
+            <Upload className="h-4 w-4" aria-hidden="true" />
             Upload Resume
           </Link>
-          <Link
-            href="/analysis"
-            onClick={() => setMobileMenuOpen(false)}
-            className="flex items-center px-3 py-2 text-sm font-medium text-gray-700 rounded-md dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
-          >
-            <BarChart3 className="w-5 h-5 mr-3 text-gray-500 dark:text-gray-400" />
-            Resume Analysis
-          </Link>
-          <Link
-            href="/job-recommendation"
-            onClick={() => setMobileMenuOpen(false)}
-            className="flex items-center px-3 py-2 text-sm font-medium text-gray-700 rounded-md dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
-          >
-            <Briefcase className="w-5 h-5 mr-3 text-gray-500 dark:text-gray-400" />
-            Job Recommendations
-          </Link>
-          <Link
-            href="/jdxr-analyser"
-            onClick={() => setMobileMenuOpen(false)}
-            className="flex items-center px-3 py-2 text-sm font-medium text-gray-700 rounded-md dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
-          >
-            <FileText className="w-5 h-5 mr-3 text-gray-500 dark:text-gray-400" />
-            Compare with JD
-          </Link>
-          <Link
-            href="/profile"
-            onClick={() => setMobileMenuOpen(false)}
-            className="flex items-center px-3 py-2 text-sm font-medium text-gray-700 rounded-md dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
-          >
-            <User className="w-5 h-5 mr-3 text-gray-500 dark:text-gray-400" />
-            Profile & Account
-          </Link>
-        </nav>
+        </Button>
+      }
+    >
+      <div className="space-y-8">
+        {apiError && <StatusBanner tone="warning">{apiError}</StatusBanner>}
 
-        <div className="border-t border-gray-200 p-3 dark:border-gray-800">
-          <Link
-            href="/"
-            onClick={() => setMobileMenuOpen(false)}
-            className="flex items-center px-3 py-2 mb-1 text-sm font-medium text-gray-600 rounded-md hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
-          >
-            <BookOpen className="w-5 h-5 mr-3" />
-            Back to Home
-          </Link>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="flex w-full items-center px-3 py-2 text-sm font-medium text-red-600 rounded-md hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
-          >
-            <LogOut className="w-5 h-5 mr-3" />
-            Sign Out
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="flex flex-1 flex-col overflow-hidden">
-        {/* Top Header */}
-        <header className="flex h-16 items-center justify-between border-b border-gray-200 bg-white px-4 dark:border-gray-800 dark:bg-gray-900 md:px-6">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              className="p-2 rounded-md text-gray-600 hover:bg-gray-100 md:hidden dark:text-gray-300 dark:hover:bg-gray-800"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open navigation menu"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <span className="text-sm font-medium text-gray-500 dark:text-gray-400 hidden sm:inline">
-              AI Career Advisor
-            </span>
-            <span className="text-gray-300 dark:text-gray-700 hidden sm:inline">/</span>
-            <h1 className="text-base font-semibold text-gray-900 dark:text-white">Dashboard</h1>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Link href="/" className="hidden sm:inline-flex">
-              <Button variant="ghost" size="sm">
-                Main Site
-              </Button>
-            </Link>
-            <Link href="/profile">
-              <Button variant="outline" size="sm">
-                <User className="w-4 h-4 mr-2" />
-                Profile
-              </Button>
-            </Link>
-            <Button variant="outline" size="sm" onClick={handleSignOut}>
-              Sign Out
-            </Button>
-          </div>
-        </header>
-
-        {/* Dashboard Body */}
-        <main className="flex-1 overflow-y-auto p-4 md:p-8">
-          <div className="mx-auto max-w-6xl space-y-8">
-            {/* Greeting Header */}
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h2 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white md:text-3xl">
-                  Career Intelligence Dashboard
-                </h2>
-                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                  Signed in as <span className="font-medium text-gray-700 dark:text-gray-300">{user?.email}</span>
-                </p>
-              </div>
-
-              <div>
-                {analysisData ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    Resume Analyzed
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                    No Resume Loaded
-                  </span>
-                )}
-              </div>
+        {/* Metric Strip */}
+        <section aria-label="Workspace summary metrics">
+          <div className="grid grid-cols-2 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+            <div className="p-5">
+              <p className="text-xs font-medium text-muted-foreground">Readiness Score</p>
+              <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-foreground">
+                {loadingData ? '—' : score !== null ? `${score}%` : '—'}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {latestResume ? 'Deterministic score' : 'No resume uploaded'}
+              </p>
             </div>
 
-            {/* REAL STATE 1: Resume Analysis is Loaded */}
-            {analysisData ? (
-              <div className="space-y-6">
-                {/* Real Metrics Banner */}
-                <Card className="border-blue-100 bg-gradient-to-r from-blue-50/50 via-white to-indigo-50/30 dark:border-blue-900/40 dark:from-gray-900 dark:via-gray-900 dark:to-blue-950/20">
-                  <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4">
-                    <div>
-                      <CardTitle className="text-xl">Resume Overview</CardTitle>
-                      <CardDescription>
-                        {resumeFilename ? `File: ${resumeFilename}` : 'Deterministic resume evaluation active'}
-                      </CardDescription>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Link href="/analysis">
-                        <Button className="bg-blue-600 hover:bg-blue-700">
-                          View Full Analysis
-                          <ArrowRight className="w-4 h-4 ml-2" />
-                        </Button>
-                      </Link>
-                      <Link href="/#upload">
-                        <Button variant="outline">Upload New Resume</Button>
-                      </Link>
-                    </div>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                      <div className="rounded-lg border bg-white p-4 dark:border-gray-800 dark:bg-gray-800/60">
-                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Overall Fit Score</p>
-                        <p className="text-2xl font-bold text-blue-600 dark:text-blue-400 mt-1">
-                          {realFitScore !== null ? `${realFitScore}%` : 'Evaluated'}
-                        </p>
-                        <p className="text-xs text-gray-500 mt-1">Deterministic baseline</p>
-                      </div>
+            <div className="p-5">
+              <p className="text-xs font-medium text-muted-foreground">Extracted Skills</p>
+              <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-foreground">
+                {loadingData ? '—' : skillsCount}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">Verified from document</p>
+            </div>
 
-                      <div className="rounded-lg border bg-white p-4 dark:border-gray-800 dark:bg-gray-800/60">
-                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Skill Coverage</p>
-                        <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-                          {realSkillCoverage !== null ? `${realSkillCoverage}%` : `${realSkills.length} skills`}
-                        </p>
-                        <p className="text-xs text-gray-500 mt-1">From parsed resume</p>
-                      </div>
+            <div className="p-5">
+              <p className="text-xs font-medium text-muted-foreground">Matched Roles</p>
+              <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-foreground">
+                {loadingData ? '—' : roles.length}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">Computed role alignment</p>
+            </div>
 
-                      <div className="rounded-lg border bg-white p-4 dark:border-gray-800 dark:bg-gray-800/60">
-                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Target Role Matches</p>
-                        <p className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
-                          {realRoleMatches.length}
-                        </p>
-                        <p className="text-xs text-gray-500 mt-1">Identified role fits</p>
-                      </div>
+            <div className="p-5">
+              <p className="text-xs font-medium text-muted-foreground">Saved Resumes</p>
+              <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-foreground">
+                {loadingData ? '—' : resumes.length}
+              </p>
+              <p className="mt-1 truncate text-xs text-muted-foreground">
+                {latestResume?.filename || 'Private account storage'}
+              </p>
+            </div>
+          </div>
+        </section>
 
-                      <div className="rounded-lg border bg-white p-4 dark:border-gray-800 dark:bg-gray-800/60">
-                        <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Saved Jobs</p>
-                        <p className="text-2xl font-bold text-purple-600 dark:text-purple-400 mt-1">
-                          {savedJobsCount}
-                        </p>
-                        <p className="text-xs text-gray-500 mt-1">In your job tracker</p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                {/* 2-Column: Real Skills + Real Role Matches */}
-                <div className="grid gap-6 md:grid-cols-2">
-                  {/* Skills Card */}
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="text-lg flex items-center gap-2">
-                        <Target className="w-5 h-5 text-blue-600" />
-                        Extracted Resume Skills
-                      </CardTitle>
-                      <CardDescription>Validated skills parsed directly from your document</CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                      {realSkills.length > 0 ? (
-                        <div className="flex flex-wrap gap-2">
-                          {realSkills.map((skill: any, idx: number) => {
-                            const skillName = typeof skill === 'string' ? skill : skill.name;
-                            const skillLevel = typeof skill === 'object' && skill.level ? `${skill.level}%` : null;
-                            return (
-                              <span
-                                key={idx}
-                                className="inline-flex items-center gap-1.5 rounded-md bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-800 dark:bg-gray-800 dark:text-gray-200"
-                              >
-                                {skillName}
-                                {skillLevel && (
-                                  <span className="text-gray-400 dark:text-gray-500">· {skillLevel}</span>
-                                )}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <p className="text-sm text-gray-500">No specific skills parsed in this profile.</p>
-                      )}
-                    </CardContent>
-                  </Card>
-
-                  {/* Target Role Matches Card */}
-                  <Card>
-                    <CardHeader className="flex flex-row items-center justify-between pb-2">
-                      <div>
-                        <CardTitle className="text-lg flex items-center gap-2">
-                          <Briefcase className="w-5 h-5 text-indigo-600" />
-                          Top Matched Roles
-                        </CardTitle>
-                        <CardDescription>Roles that align with your experience</CardDescription>
-                      </div>
-                      <Link href="/job-recommendation">
-                        <Button variant="ghost" size="sm" className="text-xs">
-                          Browse Jobs
-                        </Button>
-                      </Link>
-                    </CardHeader>
-                    <CardContent className="space-y-3 pt-2">
-                      {realRoleMatches.length > 0 ? (
-                        realRoleMatches.slice(0, 3).map((role: any, idx: number) => (
-                          <div
-                            key={idx}
-                            className="flex items-start justify-between rounded-lg border border-gray-100 p-3 dark:border-gray-800 dark:bg-gray-900/40"
-                          >
-                            <div className="space-y-0.5">
-                              <h4 className="text-sm font-semibold text-gray-900 dark:text-white">
-                                {role.title}
-                              </h4>
-                              {role.summary && (
-                                <p className="text-xs text-gray-500 line-clamp-1">{role.summary}</p>
-                              )}
-                            </div>
-                            <span className="inline-flex items-center rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 ml-2 whitespace-nowrap">
-                              {role.match ? `${role.match}% Match` : 'Matched'}
-                            </span>
-                          </div>
-                        ))
-                      ) : (
-                        <p className="text-sm text-gray-500">No role matches calculated yet.</p>
-                      )}
-                    </CardContent>
-                  </Card>
+        {/* Main Content */}
+        {loadingData ? (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12" aria-busy="true">
+            <div className="h-56 animate-pulse rounded-2xl border border-border bg-card lg:col-span-7" />
+            <div className="h-56 animate-pulse rounded-2xl border border-border bg-card lg:col-span-5" />
+          </div>
+        ) : !latestResume ? (
+          <EmptyState
+            icon={<FileText className="h-5 w-5" aria-hidden="true" />}
+            title="No resume analyzed yet"
+            description="Upload a PDF or DOCX resume to compute deterministic skill scores, discover matched roles, and unlock grounded AI coaching."
+            action={
+              <Button asChild>
+                <Link href="/#upload">
+                  Upload your first resume
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </Button>
+            }
+            secondaryAction={
+              <Button asChild variant="outline">
+                <Link href="/jdxr-analyser">Open JDxR Analyser</Link>
+              </Button>
+            }
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Latest Resume Summary & Skills */}
+            <Card className="lg:col-span-7">
+              <CardHeader className="flex flex-row items-start justify-between gap-4 border-b border-border pb-4">
+                <div className="min-w-0 space-y-1">
+                  <CardTitle className="truncate">
+                    {latestResume.filename || 'Latest Resume'}
+                  </CardTitle>
+                  <CardDescription>
+                    Uploaded {formatDate(latestResume.created_at || latestResume.updated_at)}
+                  </CardDescription>
                 </div>
+                <Button asChild variant="outline" size="sm">
+                  <Link href="/analysis">
+                    Full analysis
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                </Button>
+              </CardHeader>
 
-                {/* Real Recommendations Card */}
-                {realNextActions.length > 0 && (
-                  <Card>
-                    <CardHeader>
-                      <CardTitle className="text-lg flex items-center gap-2">
-                        <Sparkles className="w-5 h-5 text-amber-500" />
-                        Prioritized Action Items
-                      </CardTitle>
-                      <CardDescription>Key recommendations to increase your role readiness</CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {realNextActions.slice(0, 3).map((action: any, idx: number) => (
-                          <div
-                            key={idx}
-                            className="rounded-lg border border-gray-100 p-4 dark:border-gray-800 dark:bg-gray-900/40"
-                          >
-                            <h4 className="text-sm font-semibold text-gray-900 dark:text-white mb-1">
-                              {action.title}
-                            </h4>
-                            <p className="text-xs text-gray-600 dark:text-gray-300">
-                              {action.description}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </CardContent>
-                  </Card>
+              <CardContent className="space-y-6 pt-6">
+                {analysis?.summary && (
+                  <p className="text-sm leading-relaxed text-muted-foreground">
+                    {analysis.summary}
+                  </p>
                 )}
-              </div>
-            ) : (
-              /* REAL STATE 2: No Resume Analyzed Yet (Polished Empty State) */
-              <div className="space-y-6">
-                <Card className="border-blue-100 bg-gradient-to-r from-blue-50/60 via-white to-indigo-50/40 dark:border-blue-900/40 dark:from-gray-900 dark:via-gray-900 dark:to-blue-950/20">
-                  <CardHeader className="text-center sm:text-left">
-                    <CardTitle className="text-2xl">Start Your Career Assessment</CardTitle>
-                    <CardDescription className="max-w-2xl text-sm leading-relaxed mt-1">
-                      Upload your resume in PDF or DOCX format to receive deterministic skill parsing, match
-                      scoring against industry roles, and tailored career intelligence.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="flex flex-col sm:flex-row gap-3 pt-2">
-                    <Link href="/#upload">
-                      <Button size="lg" className="bg-blue-600 hover:bg-blue-700 w-full sm:w-auto">
-                        <FileUp className="w-5 h-5 mr-2" />
-                        Upload Your Resume
-                      </Button>
-                    </Link>
-                    <Link href="/jdxr-analyser">
-                      <Button variant="outline" size="lg" className="w-full sm:w-auto">
-                        <FileText className="w-5 h-5 mr-2" />
-                        Compare Resume with JD
-                      </Button>
-                    </Link>
-                  </CardContent>
-                </Card>
 
-                {/* Workflow Cards */}
-                <div className="grid gap-6 md:grid-cols-3">
-                  <Card>
-                    <CardHeader>
-                      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-100 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400 mb-2">
-                        <FileUp className="w-5 h-5" />
-                      </div>
-                      <CardTitle className="text-base">1. Resume Parsing</CardTitle>
-                      <CardDescription className="text-xs leading-relaxed">
-                        Extract structured education, work experience, and verified technical competencies.
-                      </CardDescription>
-                    </CardHeader>
-                  </Card>
-
-                  <Card>
-                    <CardHeader>
-                      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-100 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400 mb-2">
-                        <BarChart3 className="w-5 h-5" />
-                      </div>
-                      <CardTitle className="text-base">2. Deterministic Scoring</CardTitle>
-                      <CardDescription className="text-xs leading-relaxed">
-                        Evaluate skill coverage and objective role alignment without hallucinations.
-                      </CardDescription>
-                    </CardHeader>
-                  </Card>
-
-                  <Card>
-                    <CardHeader>
-                      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400 mb-2">
-                        <Briefcase className="w-5 h-5" />
-                      </div>
-                      <CardTitle className="text-base">3. Job Recommendations</CardTitle>
-                      <CardDescription className="text-xs leading-relaxed">
-                        Discover matching opportunities and prioritize specific actions to enhance your profile.
-                      </CardDescription>
-                    </CardHeader>
-                  </Card>
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Extracted Skills ({skills.length})
+                  </h3>
+                  {skills.length > 0 ? (
+                    <p className="text-sm leading-7 text-foreground">
+                      {skills.slice(0, 24).join(' · ')}
+                      {skills.length > 24 ? ` · +${skills.length - 24} more` : ''}
+                    </p>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      No skills were extracted from this document.
+                    </p>
+                  )}
                 </div>
-              </div>
-            )}
 
-            {/* Platform Quick Launch Hub (Always Available) */}
-            <div>
-              <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
-                Career Tools & Actions
-              </h3>
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <Link href="/#upload" className="group">
-                  <Card className="h-full transition-all duration-200 hover:border-blue-300 hover:shadow-sm dark:hover:border-blue-700">
-                    <CardHeader className="p-5">
-                      <FileUp className="w-6 h-6 text-blue-600 mb-2 group-hover:scale-105 transition-transform" />
-                      <CardTitle className="text-sm">Upload Resume</CardTitle>
-                      <CardDescription className="text-xs mt-1">
-                        Upload or replace your PDF/DOCX resume file
-                      </CardDescription>
-                    </CardHeader>
-                  </Card>
-                </Link>
+                {actions.length > 0 && (
+                  <div className="space-y-2.5 border-t border-border pt-5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Priority Next Actions
+                    </h3>
+                    <ul className="space-y-2 text-sm text-foreground">
+                      {actions.slice(0, 4).map((item, idx) => (
+                        <li key={idx} className="flex items-start gap-2.5">
+                          <span className="mt-0.5 font-mono text-xs text-primary">
+                            0{idx + 1}
+                          </span>
+                          <span className="leading-relaxed text-muted-foreground">{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
 
-                <Link href="/analysis" className="group">
-                  <Card className="h-full transition-all duration-200 hover:border-blue-300 hover:shadow-sm dark:hover:border-blue-700">
-                    <CardHeader className="p-5">
-                      <BarChart3 className="w-6 h-6 text-indigo-600 mb-2 group-hover:scale-105 transition-transform" />
-                      <CardTitle className="text-sm">In-Depth Analysis</CardTitle>
-                      <CardDescription className="text-xs mt-1">
-                        View skill breakdown, gap analysis, and AI enrichment
-                      </CardDescription>
-                    </CardHeader>
-                  </Card>
-                </Link>
-
-                <Link href="/job-recommendation" className="group">
-                  <Card className="h-full transition-all duration-200 hover:border-blue-300 hover:shadow-sm dark:hover:border-blue-700">
-                    <CardHeader className="p-5">
-                      <Briefcase className="w-6 h-6 text-emerald-600 mb-2 group-hover:scale-105 transition-transform" />
-                      <CardTitle className="text-sm flex items-center justify-between">
-                        <span>Job Recommendations</span>
-                        {savedJobsCount > 0 && (
-                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                            {savedJobsCount} saved
+            {/* Matched Roles */}
+            <Card className="lg:col-span-5">
+              <CardHeader className="border-b border-border pb-4">
+                <CardTitle>Top Role Matches</CardTitle>
+                <CardDescription>
+                  Deterministic alignment against extracted resume competencies.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="pt-5">
+                {roles.length > 0 ? (
+                  <ul className="divide-y divide-border">
+                    {roles.slice(0, 5).map((role, idx) => (
+                      <li
+                        key={`${role.title}-${idx}`}
+                        className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
+                      >
+                        <span className="text-sm font-medium text-foreground">{role.title}</span>
+                        {typeof role.match === 'number' && (
+                          <span className="font-mono text-sm font-semibold tabular-nums text-primary">
+                            {Math.round(role.match)}%
                           </span>
                         )}
-                      </CardTitle>
-                      <CardDescription className="text-xs mt-1">
-                        Browse positions aligned with your target skills
-                      </CardDescription>
-                    </CardHeader>
-                  </Card>
-                </Link>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    Role recommendations will appear once skill matching completes.
+                  </p>
+                )}
 
-                <Link href="/jdxr-analyser" className="group">
-                  <Card className="h-full transition-all duration-200 hover:border-blue-300 hover:shadow-sm dark:hover:border-blue-700">
-                    <CardHeader className="p-5">
-                      <FileText className="w-6 h-6 text-purple-600 mb-2 group-hover:scale-105 transition-transform" />
-                      <CardTitle className="text-sm">Compare with JD</CardTitle>
-                      <CardDescription className="text-xs mt-1">
-                        JDxR comparison between resume and job description
-                      </CardDescription>
-                    </CardHeader>
-                  </Card>
-                </Link>
-              </div>
-            </div>
+                <div className="mt-6 border-t border-border pt-4">
+                  <Button asChild variant="outline" className="w-full">
+                    <Link href="/job-recommendation">Explore job recommendations</Link>
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
           </div>
-        </main>
+        )}
+
+        {/* Quick Actions */}
+        <section aria-label="Workspace tools" className="space-y-4">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Workspace Tools
+          </h2>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              {
+                title: 'Resume Analysis',
+                description: 'Inspect full deterministic scoring and request grounded AI coaching.',
+                href: '/analysis',
+                icon: FileText,
+              },
+              {
+                title: 'JDxR Analyser',
+                description: 'Compare your resume side by side against any target job description.',
+                href: '/jdxr-analyser',
+                icon: ArrowLeftRight,
+              },
+              {
+                title: 'Job Matches',
+                description: 'Browse role recommendations tailored to your skill profile.',
+                href: '/job-recommendation',
+                icon: Briefcase,
+              },
+              {
+                title: 'Profile & Settings',
+                description: 'Manage display name, password security, and appearance preferences.',
+                href: '/profile',
+                icon: Settings,
+              },
+            ].map((tool) => {
+              const Icon = tool.icon;
+              return (
+                <Link
+                  key={tool.href}
+                  href={tool.href}
+                  className="group flex flex-col justify-between rounded-xl border border-border bg-card p-5 transition-colors hover:border-foreground/30 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <div>
+                    <Icon
+                      className="h-5 w-5 text-muted-foreground transition-colors group-hover:text-primary"
+                      aria-hidden="true"
+                    />
+                    <h3 className="mt-3 font-display text-sm font-semibold text-foreground">
+                      {tool.title}
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {tool.description}
+                    </p>
+                  </div>
+                  <span className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-primary">
+                    Open
+                    <ArrowRight
+                      className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
+                      aria-hidden="true"
+                    />
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
       </div>
-    </div>
+    </AppShell>
   );
 }
 
-export default function Dashboard() {
+export default function DashboardPage() {
   return (
     <ProtectedRoute>
       <DashboardContent />

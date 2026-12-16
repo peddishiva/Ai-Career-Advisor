@@ -1,796 +1,857 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
-import { useTheme } from 'next-themes';
-import { useRouter } from 'next/navigation';
+import * as React from 'react';
+import Link from 'next/link';
 import {
-  BookOpen,
-  TrendingUp,
-  Target,
-  ClipboardCheck,
-  Lightbulb,
-  BarChart3,
-  Moon,
-  Sun,
-  AlertTriangle,
-  Loader2,
+  ArrowLeftRight,
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  FileText,
   Sparkles,
+  Upload,
 } from 'lucide-react';
-
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { AppShell } from '@/components/layout/AppShell';
+import { SiteHeader } from '@/components/layout/SiteHeader';
+import { SiteFooter } from '@/components/layout/SiteFooter';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { StatusBanner } from '@/components/ui/status-banner';
 import { useAuth } from '@/lib/auth/auth-context';
-import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
-import { authenticatedApiRequest } from '@/lib/api/api-client';
+import { ApiError, authenticatedApiRequest } from '@/lib/api/api-client';
+import { extractApiErrorMessage, resolveApiBaseUrl } from '@/lib/api/api-config';
+import {
+  buildAnonymousAiGuidanceRequest,
+  buildAnonymousAiImprovementsUrl,
+  buildAuthenticatedAiGuidancePayload,
+  buildAuthenticatedAiImprovementsPayload,
+  normalizeAiGuidanceResponse,
+  normalizeAiImprovementsResponse,
+  normalizeDeterministicAnalysis,
+  selectActiveResume,
+  type NormalizedAIGuidance,
+  type NormalizedAIImprovements,
+  type NormalizedAnalysis,
+  type ResumeDetailRecord,
+  type ResumeSummaryRecord,
+} from '@/lib/api/contracts';
 
-// Default fallback data
-const defaultSkillProgress = [
-  { name: 'Python', level: 82 },
-  { name: 'Data Analysis', level: 76 },
-  { name: 'Communication', level: 69 },
-  { name: 'Leadership', level: 60 },
-];
+export default function AnalysisPage() {
+  const { user, loading: authLoading } = useAuth();
+  const [analysis, setAnalysis] = React.useState<NormalizedAnalysis | null>(null);
+  const [loadingAnalysis, setLoadingAnalysis] = React.useState(true);
+  const [loadNotice, setLoadNotice] = React.useState<string | null>(null);
+  const [sourceLabel, setSourceLabel] = React.useState<'account' | 'session' | null>(null);
 
-const defaultRoleMatches = [
-  {
-    title: 'Data Analyst',
-    match: 88,
-    summary: 'Strong alignment with analytical strengths and project experience.',
-  },
-  {
-    title: 'Product Analyst',
-    match: 81,
-    summary: 'Great fit for cross-functional collaboration and insight generation.',
-  },
-  {
-    title: 'Business Intelligence Analyst',
-    match: 78,
-    summary: 'Solid foundation in reporting with opportunity to deepen leadership skills.',
-  },
-];
+  // Optional AI Guidance state (Phase 4C)
+  const [showTargetJd, setShowTargetJd] = React.useState(false);
+  const [targetJdText, setTargetJdText] = React.useState('');
 
-const defaultNextActions = [
-  {
-    title: 'Strengthen Storytelling',
-    description: 'Create a portfolio case study that highlights impact-driven narratives.',
-  },
-  {
-    title: 'Grow Leadership Exposure',
-    description: 'Volunteer to lead a cross-team initiative to build people-management skills.',
-  },
-  {
-    title: 'Deepen SQL Expertise',
-    description: 'Complete an advanced SQL project focusing on query optimization.',
-  },
-];
+  const [guidanceLoading, setGuidanceLoading] = React.useState(false);
+  const [guidanceError, setGuidanceError] = React.useState<string | null>(null);
+  const [guidanceResult, setGuidanceResult] = React.useState<NormalizedAIGuidance | null>(null);
 
-type AIEnrichmentResult = {
-  ai_status: 'disabled' | 'unavailable' | 'complete' | 'abstained' | 'grounding_failed' | 'invalid';
-  ai?: {
-    summary?: string;
-    strengths?: Array<{ text: string }>;
-    priority_gaps?: Array<{ text: string }>;
-    learning_actions?: Array<{ text: string }>;
-    resume_actions?: Array<{ text: string }>;
-    interview_actions?: Array<{ text: string }>;
-    improvements?: AIImprovementItem[];
-    confidence_notes?: string[];
-    refusal_or_abstention_reason?: string | null;
-  } | null;
-  error_code?: string | null;
-};
+  const [improvementsLoading, setImprovementsLoading] = React.useState(false);
+  const [improvementsError, setImprovementsError] = React.useState<string | null>(null);
+  const [improvementsResult, setImprovementsResult] =
+    React.useState<NormalizedAIImprovements | null>(null);
 
-type AIImprovementItem = {
-  improvement_id: string;
-  category: string;
-  priority: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
-  title: string;
-  problem: string;
-  recommendation: string;
-  evidence_reference_ids: string[];
-  knowledge_reference_ids: string[];
-  action_type: string;
-  fact_status: string;
-};
-
-function AnalysisContent() {
-  const { theme, setTheme } = useTheme();
-  const router = useRouter();
-  const { signOut, user, loading: authLoading } = useAuth();
-  const [analysisData, setAnalysisData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [resumeFileId, setResumeFileId] = useState<string | null>(null);
-  const [aiResult, setAiResult] = useState<AIEnrichmentResult | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [improvementResult, setImprovementResult] = useState<AIEnrichmentResult | null>(null);
-  const [improvementLoading, setImprovementLoading] = useState(false);
-  const [improvementError, setImprovementError] = useState<string | null>(null);
-  const [targetJobDescription, setTargetJobDescription] = useState('');
-  const [showTargetJd, setShowTargetJd] = useState(false);
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
-
-  const isAccountResume = Boolean(user && resumeFileId);
-
-  useEffect(() => {
-    let isMounted = true;
-
+  React.useEffect(() => {
     if (authLoading) return;
+    let active = true;
 
-    if (user) {
-      authenticatedApiRequest<any[]>('/api/v1/resumes')
-        .then(async (resumes) => {
-          if (!isMounted) return;
-          if (Array.isArray(resumes) && resumes.length > 0) {
-            const active = resumes.find((r) => r.is_active) || resumes[0];
-            const detail = await authenticatedApiRequest<any>(`/api/v1/resumes/${active.id}`);
-            if (isMounted && detail?.analysis) {
-              setAnalysisData(detail.analysis);
-              setResumeFileId(active.id);
-              if (detail.analysis.ai_guidance) {
-                setAiResult({
+    async function loadData() {
+      setLoadingAnalysis(true);
+      setLoadNotice(null);
+      setGuidanceResult(null);
+      setImprovementsResult(null);
+      setGuidanceError(null);
+      setImprovementsError(null);
+
+      // 1. Authenticated user: load active/latest resume summary, then fetch its full detail
+      if (user) {
+        try {
+          const list = await authenticatedApiRequest<ResumeSummaryRecord[]>('/api/v1/resumes');
+          if (!active) return;
+          const resumes = Array.isArray(list) ? list : [];
+          const selected = selectActiveResume(resumes);
+
+          if (!selected) {
+            setAnalysis(null);
+            setSourceLabel(null);
+            setLoadingAnalysis(false);
+            return;
+          }
+
+          const detail = await authenticatedApiRequest<ResumeDetailRecord>(
+            `/api/v1/resumes/${encodeURIComponent(selected.id)}`
+          );
+          if (!active) return;
+
+          const normalized = normalizeDeterministicAnalysis(detail.analysis, {
+            resumeId: detail.id,
+            filename: detail.filename,
+          });
+          setAnalysis(normalized);
+          setSourceLabel('account');
+
+          if (detail.analysis && typeof detail.analysis === 'object') {
+            const rawDetail = detail.analysis as Record<string, unknown>;
+            if (rawDetail.ai_guidance && typeof rawDetail.ai_guidance === 'object') {
+              setGuidanceResult(
+                normalizeAiGuidanceResponse({
                   ai_status: 'complete',
-                  ai: detail.analysis.ai_guidance,
-                });
-              }
-              if (detail.analysis.ai_improvements) {
-                setImprovementResult({
+                  ai: rawDetail.ai_guidance,
+                })
+              );
+            }
+            if (rawDetail.ai_improvements && typeof rawDetail.ai_improvements === 'object') {
+              setImprovementsResult(
+                normalizeAiImprovementsResponse({
                   ai_status: 'complete',
-                  ai: detail.analysis.ai_improvements,
-                });
-              }
-              setLoading(false);
+                  ai: rawDetail.ai_improvements,
+                })
+              );
+            }
+          }
+        } catch (err) {
+          if (!active) return;
+          setAnalysis(null);
+          setSourceLabel(null);
+          if (err instanceof ApiError && err.status === 401) {
+            setLoadNotice('Your session has expired. Please sign in again to view saved analyses.');
+          } else if (err instanceof ApiError && err.status === 503) {
+            setLoadNotice(err.message);
+          } else {
+            setLoadNotice(
+              'Unable to load your saved resume analysis from the backend API right now.'
+            );
+          }
+        } finally {
+          if (active) setLoadingAnalysis(false);
+        }
+        return;
+      }
+
+      // 2. Anonymous visitor: load unwrapped browser session analysis & file_id
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = localStorage.getItem('resumeAnalysis');
+          const savedFileId = localStorage.getItem('resumeFileId') || undefined;
+          if (raw) {
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            const normalized = normalizeDeterministicAnalysis(parsed, {
+              fileId: savedFileId,
+            });
+            if (active && normalized) {
+              setAnalysis(normalized);
+              setSourceLabel('session');
+              setLoadingAnalysis(false);
               return;
             }
           }
-          // Authenticated user has no saved resumes; do not fall back to anonymous scratch cache
-          setAnalysisData(null);
-          setResumeFileId(null);
-          if (isMounted) setLoading(false);
-        })
-        .catch(() => {
-          if (!isMounted) return;
-          setAnalysisData(null);
-          setResumeFileId(null);
-          setLoading(false);
-        });
-    } else {
-      // Unauthenticated fallback
-      const storedAnalysis = localStorage.getItem('resumeAnalysis');
-      if (storedAnalysis) {
-        try {
-          const data = sanitizeAnalysisForStorage(JSON.parse(storedAnalysis));
-          localStorage.setItem('resumeAnalysis', JSON.stringify(data));
-          setAnalysisData(data);
-          setResumeFileId(data?.metadata?.file_id || localStorage.getItem('resumeFileId'));
-        } catch (error) {
-          console.error('Error parsing analysis data:', error);
+        } catch {
+          // Ignore malformed local storage
         }
       }
-      if (!storedAnalysis) {
-        setResumeFileId(localStorage.getItem('resumeFileId'));
+
+      if (active) {
+        setAnalysis(null);
+        setSourceLabel(null);
+        setLoadingAnalysis(false);
       }
-      setLoading(false);
     }
 
+    void loadData();
     return () => {
-      isMounted = false;
+      active = false;
     };
-  }, [user, authLoading]);
+  }, [authLoading, user]);
 
-  const generateAiGuidance = async () => {
-    if (!resumeFileId) {
-      setAiError('Upload a resume and complete deterministic analysis before requesting AI guidance.');
-      return;
-    }
-    setAiLoading(true);
-    setAiError(null);
+  async function requestAiGuidance() {
+    if (!analysis || guidanceLoading) return;
+    setGuidanceLoading(true);
+    setGuidanceError(null);
+
     try {
-      if (isAccountResume) {
-        const bodyPayload: any = {
-          task: targetJobDescription.trim() ? 'jdxr_gap_explanation' : 'resume_career_guidance',
-        };
-        if (targetJobDescription.trim()) {
-          bodyPayload.target_job_description = targetJobDescription.trim();
+      let rawPayload: unknown;
+      if (user) {
+        if (!analysis.resumeId) {
+          throw new Error('No saved resume ID was found. Please re-upload your resume.');
         }
-        const data = await authenticatedApiRequest<any>(
-          `/api/v1/resumes/${resumeFileId}/ai`,
+        const bodyPayload = buildAuthenticatedAiGuidancePayload(
+          showTargetJd ? targetJdText : undefined
+        );
+        rawPayload = await authenticatedApiRequest<unknown>(
+          `/api/v1/resumes/${encodeURIComponent(analysis.resumeId)}/ai`,
           {
             method: 'POST',
             body: JSON.stringify(bodyPayload),
-          },
+          }
         );
-        if (!data || data.success === false) {
-          throw new Error(data?.message || 'AI guidance is currently unavailable.');
-        }
-        setAiResult(data as AIEnrichmentResult);
       } else {
-        const response = await fetch(
-          apiUrl + '/api/analysis/ai?file_id=' + encodeURIComponent(resumeFileId),
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ task: 'resume_career_guidance' }),
-          },
-        );
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || data.success === false) {
-          throw new Error(data.message || 'AI guidance is currently unavailable.');
+        const fileId =
+          analysis.fileId ||
+          (typeof window !== 'undefined' ? localStorage.getItem('resumeFileId') || undefined : undefined);
+        if (!fileId) {
+          throw new Error(
+            'Missing session analysis identifier. Please upload your resume again to request AI guidance.'
+          );
         }
-        setAiResult(data as AIEnrichmentResult);
-      }
-    } catch (requestError) {
-      setAiResult(null);
-      setAiError(requestError instanceof Error ? requestError.message : 'AI guidance is currently unavailable.');
-    } finally {
-      setAiLoading(false);
-    }
-  };
+        const apiUrl = resolveApiBaseUrl();
+        const request = buildAnonymousAiGuidanceRequest(apiUrl, fileId);
+        const response = await fetch(request.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(request.body),
+        });
 
-  const generateResumeImprovements = async () => {
-    if (!resumeFileId) {
-      setImprovementError('Upload a resume and complete deterministic analysis before requesting improvements.');
-      return;
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+          throw new Error(
+            extractApiErrorMessage(payload, 'AI career guidance is currently unavailable.')
+          );
+        }
+        rawPayload = payload;
+      }
+
+      setGuidanceResult(normalizeAiGuidanceResponse(rawPayload));
+    } catch (error) {
+      setGuidanceError(
+        error instanceof Error ? error.message : 'Unable to generate AI career guidance.'
+      );
+    } finally {
+      setGuidanceLoading(false);
     }
-    setImprovementLoading(true);
-    setImprovementError(null);
+  }
+
+  async function requestAiImprovements() {
+    if (!analysis || improvementsLoading) return;
+    setImprovementsLoading(true);
+    setImprovementsError(null);
+
     try {
-      if (isAccountResume) {
-        const bodyPayload = targetJobDescription.trim()
-          ? JSON.stringify({ target_job_description: targetJobDescription.trim() })
-          : undefined;
-        const data = await authenticatedApiRequest<any>(
-          `/api/v1/resumes/${resumeFileId}/ai/improvements`,
+      let rawPayload: unknown;
+      if (user) {
+        if (!analysis.resumeId) {
+          throw new Error('No saved resume ID was found. Please re-upload your resume.');
+        }
+        const bodyPayload = buildAuthenticatedAiImprovementsPayload(
+          showTargetJd ? targetJdText : undefined
+        );
+        rawPayload = await authenticatedApiRequest<unknown>(
+          `/api/v1/resumes/${encodeURIComponent(analysis.resumeId)}/ai/improvements`,
           {
             method: 'POST',
-            body: bodyPayload,
-          },
+            body: JSON.stringify(bodyPayload),
+          }
         );
-        if (!data || data.success === false) {
-          throw new Error(data?.message || 'AI improvement guidance is currently unavailable.');
-        }
-        setImprovementResult(data as AIEnrichmentResult);
       } else {
-        const response = await fetch(
-          apiUrl + '/api/analysis/ai/improvements?file_id=' + encodeURIComponent(resumeFileId),
-          { method: 'POST' },
-        );
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || data.success === false) {
-          throw new Error(data.message || 'AI improvement guidance is currently unavailable.');
+        const fileId =
+          analysis.fileId ||
+          (typeof window !== 'undefined' ? localStorage.getItem('resumeFileId') || undefined : undefined);
+        if (!fileId) {
+          throw new Error(
+            'Missing session analysis identifier. Please upload your resume again to request resume improvements.'
+          );
         }
-        setImprovementResult(data as AIEnrichmentResult);
+        const apiUrl = resolveApiBaseUrl();
+        const url = buildAnonymousAiImprovementsUrl(apiUrl, fileId);
+        const response = await fetch(url, {
+          method: 'POST',
+        });
+
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+          throw new Error(
+            extractApiErrorMessage(
+              payload,
+              'Resume improvement suggestions are currently unavailable.'
+            )
+          );
+        }
+        rawPayload = payload;
       }
-    } catch (requestError) {
-      setImprovementResult(null);
-      setImprovementError(requestError instanceof Error ? requestError.message : 'AI improvement guidance is currently unavailable.');
+
+      setImprovementsResult(normalizeAiImprovementsResponse(rawPayload));
+    } catch (error) {
+      setImprovementsError(
+        error instanceof Error ? error.message : 'Unable to generate resume improvements.'
+      );
     } finally {
-      setImprovementLoading(false);
+      setImprovementsLoading(false);
     }
-  };
+  }
 
-  const overallInsights = useMemo(() => {
-    if (analysisData?.overall_insights) {
-      return {
-        fitScore: analysisData.overall_insights.fit_score,
-        weekChange: analysisData.overall_insights.week_change,
-        highlights: analysisData.overall_insights.highlights,
-      };
-    }
-    return {
-      fitScore: 84,
-      weekChange: 5,
-      highlights: [
-        'Resume showcases measurable impact across key projects.',
-        'Skill profile strongly maps to analytical and strategy-focused roles.',
-        'Opportunities exist to amplify leadership and stakeholder storytelling.',
-      ],
-    };
-  }, [analysisData]);
+  const score = analysis?.score ?? null;
+  const skills = analysis?.skills ?? [];
+  const skillsCount = analysis?.skillsCount ?? skills.length;
+  const skillProgress = analysis?.skillProgress ?? [];
+  const roleMatches = analysis?.roleMatches ?? [];
+  const highlights = analysis?.highlights ?? [];
+  const nextActions = analysis?.nextActions ?? [];
 
-  const skillProgress = useMemo(() => {
-    if (analysisData?.skill_strengths) {
-      return analysisData.skill_strengths;
-    }
-    return defaultSkillProgress;
-  }, [analysisData]);
+  const guidanceSummary = guidanceResult?.summary;
+  const guidanceGaps = guidanceResult?.gaps ?? [];
+  const guidanceSteps = guidanceResult?.actionPlan ?? [];
 
-  const roleMatches = useMemo(() => {
-    if (analysisData?.role_matches) {
-      return analysisData.role_matches;
-    }
-    return defaultRoleMatches;
-  }, [analysisData]);
+  const bulletRewrites = improvementsResult?.suggestions ?? [];
+  const generalRecs = improvementsResult?.generalRecommendations ?? [];
 
-  const nextActions = useMemo(() => {
-    if (analysisData?.next_actions) {
-      return analysisData.next_actions;
-    }
-    return defaultNextActions;
-  }, [analysisData]);
+  const body = (
+    <div className="space-y-8">
+      {loadNotice && <StatusBanner tone="warning">{loadNotice}</StatusBanner>}
 
-  const metrics = useMemo(() => {
-    if (analysisData?.metrics) {
-      return analysisData.metrics;
-    }
-    return {
-      role_alignment: 'High',
-      skill_coverage: 62,
-      skill_momentum: 62,
-      readiness_actions_count: 3,
-    };
-  }, [analysisData]);
-  
-  const skillCoverage = metrics.skill_coverage ?? metrics.skill_momentum ?? 0;
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-gray-50 to-white dark:from-gray-900 dark:to-gray-950">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600 dark:text-gray-400">Loading analysis...</p>
+      {loadingAnalysis || authLoading ? (
+        <div className="space-y-4" aria-busy="true">
+          <div className="h-28 animate-pulse rounded-2xl border border-border bg-card" />
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="h-64 animate-pulse rounded-2xl border border-border bg-card lg:col-span-7" />
+            <div className="h-64 animate-pulse rounded-2xl border border-border bg-card lg:col-span-5" />
+          </div>
         </div>
-      </div>
+      ) : !analysis ? (
+        <EmptyState
+          icon={<FileText className="h-5 w-5" aria-hidden="true" />}
+          title="No resume analysis available yet"
+          description="Upload a PDF or DOCX resume to inspect deterministic skill coverage, role matches, and optional grounded AI coaching."
+          action={
+            <Button asChild>
+              <Link href="/#upload">
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                Upload Resume
+              </Link>
+            </Button>
+          }
+          secondaryAction={
+            <Button asChild variant="outline">
+              <Link href="/jdxr-analyser">
+                <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+                Compare with a Job Description
+              </Link>
+            </Button>
+          }
+        />
+      ) : (
+        <>
+          {/* Section 1: Authoritative Deterministic Analysis */}
+          <section aria-labelledby="deterministic-heading" className="space-y-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary">
+                  Deterministic Engine · Authoritative Source
+                </p>
+                <h2
+                  id="deterministic-heading"
+                  className="mt-1 font-display text-xl font-semibold text-foreground"
+                >
+                  {analysis.filename || 'Uploaded Resume Analysis'}
+                </h2>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Source: {sourceLabel === 'account' ? 'Saved account record' : 'Current browser session'}
+              </p>
+            </div>
+
+            {/* Metric Strip */}
+            <div className="grid grid-cols-2 divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+              <div className="p-5">
+                <p className="text-xs font-medium text-muted-foreground">Overall Score</p>
+                <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-foreground">
+                  {score !== null ? `${score}%` : '—'}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">Deterministic assessment</p>
+              </div>
+              <div className="p-5">
+                <p className="text-xs font-medium text-muted-foreground">Skills Detected</p>
+                <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-foreground">
+                  {skillsCount}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">Parsed from resume</p>
+              </div>
+              <div className="p-5">
+                <p className="text-xs font-medium text-muted-foreground">Role Matches</p>
+                <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-foreground">
+                  {roleMatches.length}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">Aligned career tracks</p>
+              </div>
+              <div className="p-5">
+                <p className="text-xs font-medium text-muted-foreground">Action Items</p>
+                <p className="mt-2 font-mono text-3xl font-semibold tabular-nums text-foreground">
+                  {nextActions.length}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">Prioritized improvements</p>
+              </div>
+            </div>
+
+            {analysis.summary && (
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle>Document Summary</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <p className="text-sm leading-relaxed text-muted-foreground">
+                    {analysis.summary}
+                  </p>
+                </CardContent>
+              </Card>
+            )}
+
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Skills & Progress */}
+              <Card className="lg:col-span-7">
+                <CardHeader className="border-b border-border pb-4">
+                  <CardTitle>Skills &amp; Competency Coverage</CardTitle>
+                  <CardDescription>
+                    Structured skills extracted directly from your resume.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-6 pt-6">
+                  {skillProgress.length > 0 && (
+                    <div className="space-y-4">
+                      {skillProgress.map((item) => (
+                        <div key={item.name} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-sm">
+                            <span className="font-medium text-foreground">{item.name}</span>
+                            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                              {item.score}%
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                            <div
+                              className="h-full rounded-full bg-primary"
+                              style={{ width: `${item.score}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Extracted Skill Inventory
+                    </h3>
+                    {skills.length > 0 ? (
+                      <p className="text-sm leading-7 text-foreground">
+                        {skills.join(' · ')}
+                      </p>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        No structured skill keywords were extracted from this document.
+                      </p>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Role Matches */}
+              <Card className="lg:col-span-5">
+                <CardHeader className="border-b border-border pb-4">
+                  <CardTitle>Matched Roles</CardTitle>
+                  <CardDescription>
+                    Roles ranked by deterministic overlap with your resume.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="pt-5">
+                  {roleMatches.length > 0 ? (
+                    <ul className="divide-y divide-border">
+                      {roleMatches.map((role, idx) => (
+                        <li key={`${role.title}-${idx}`} className="py-3.5 first:pt-0 last:pb-0">
+                          <div className="flex items-baseline justify-between gap-3">
+                            <span className="text-sm font-medium text-foreground">{role.title}</span>
+                            {role.match > 0 && (
+                              <span className="font-mono text-sm font-semibold tabular-nums text-primary">
+                                {role.match}%
+                              </span>
+                            )}
+                          </div>
+                          {role.summary && (
+                            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                              {role.summary}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      No role match records returned for this resume.
+                    </p>
+                  )}
+
+                  <div className="mt-6 flex flex-col gap-2 border-t border-border pt-4">
+                    <Button asChild variant="outline" size="sm" className="w-full">
+                      <Link href="/jdxr-analyser">Compare against a specific JD</Link>
+                    </Button>
+                    <Button asChild variant="ghost" size="sm" className="w-full">
+                      <Link href="/job-recommendation">View matching job listings</Link>
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Highlights & Next Actions */}
+            {(highlights.length > 0 || nextActions.length > 0) && (
+              <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+                {highlights.length > 0 && (
+                  <Card>
+                    <CardHeader className="border-b border-border pb-4">
+                      <CardTitle>Detected Highlights</CardTitle>
+                    </CardHeader>
+                    <CardContent className="pt-5">
+                      <ul className="space-y-2.5 text-sm text-muted-foreground">
+                        {highlights.map((item, idx) => (
+                          <li key={idx} className="flex items-start gap-2.5 leading-relaxed">
+                            <span className="mt-0.5 font-mono text-xs text-primary">
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </CardContent>
+                  </Card>
+                )}
+
+                {nextActions.length > 0 && (
+                  <Card>
+                    <CardHeader className="border-b border-border pb-4">
+                      <CardTitle>Recommended Next Actions</CardTitle>
+                    </CardHeader>
+                    <CardContent className="pt-5">
+                      <ul className="space-y-2.5 text-sm text-muted-foreground">
+                        {nextActions.map((item, idx) => (
+                          <li key={idx} className="flex items-start gap-2.5 leading-relaxed">
+                            <span className="mt-0.5 font-mono text-xs text-primary">
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Section 2: Optional Grounded AI Layer */}
+          <section
+            aria-labelledby="ai-guidance-heading"
+            className="rounded-2xl border border-border bg-surface-subtle p-6 sm:p-8"
+          >
+            <div className="flex flex-col gap-4 border-b border-border pb-6 md:flex-row md:items-end md:justify-between">
+              <div className="space-y-1.5">
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                  <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                  Optional Grounded AI Layer
+                </p>
+                <h2
+                  id="ai-guidance-heading"
+                  className="font-display text-xl font-semibold text-foreground"
+                >
+                  AI Career Guidance &amp; Resume Improvements
+                </h2>
+                <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
+                  Generated strictly on demand from your deterministic analysis above. AI outputs
+                  explain and refine your evidence without overriding deterministic scores.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button
+                  type="button"
+                  onClick={requestAiGuidance}
+                  isLoading={guidanceLoading}
+                  disabled={guidanceLoading}
+                >
+                  {guidanceLoading ? 'Generating guidance...' : 'Get AI Career Guidance'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={requestAiImprovements}
+                  isLoading={improvementsLoading}
+                  disabled={improvementsLoading}
+                >
+                  {improvementsLoading ? 'Generating suggestions...' : 'Resume Improvements'}
+                </Button>
+              </div>
+            </div>
+
+            {/* Optional Target JD context (supported for authenticated resumes) */}
+            {user && (
+              <div className="mt-5">
+                <button
+                  type="button"
+                  onClick={() => setShowTargetJd((prev) => !prev)}
+                  aria-expanded={showTargetJd}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {showTargetJd ? (
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {showTargetJd ? 'Hide optional target job description' : 'Add optional target job description for tailored guidance'}
+                </button>
+
+                {showTargetJd && (
+                  <div className="mt-3 space-y-1.5">
+                    <label
+                      htmlFor="analysis-target-jd"
+                      className="block text-xs font-medium text-foreground"
+                    >
+                      Target job description (optional)
+                    </label>
+                    <textarea
+                      id="analysis-target-jd"
+                      rows={4}
+                      value={targetJdText}
+                      onChange={(event) => setTargetJdText(event.target.value)}
+                      placeholder="Paste a role description to tailor AI guidance and bullet suggestions..."
+                      className="w-full rounded-xl border border-input bg-card px-3.5 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* AI Errors */}
+            {guidanceError && (
+              <div className="mt-5">
+                <StatusBanner tone="error">{guidanceError}</StatusBanner>
+              </div>
+            )}
+            {improvementsError && (
+              <div className="mt-5">
+                <StatusBanner tone="error">{improvementsError}</StatusBanner>
+              </div>
+            )}
+
+            {/* AI Guidance Result */}
+            {guidanceResult && (
+              <div className="mt-6 rounded-xl border border-border bg-card p-6 space-y-5">
+                <div className="border-b border-border pb-3">
+                  <h3 className="font-display text-base font-semibold text-foreground">
+                    Grounded Career Guidance
+                  </h3>
+                  {guidanceResult.notice && (
+                    <div className="mt-3">
+                      <StatusBanner tone="info">{guidanceResult.notice}</StatusBanner>
+                    </div>
+                  )}
+                  {guidanceSummary && (
+                    <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                      {guidanceSummary}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+                  {guidanceResult.strengths.length > 0 && (
+                    <div className="space-y-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Key Strengths
+                      </h4>
+                      <ul className="space-y-2 text-sm text-foreground">
+                        {guidanceResult.strengths.map((item, idx) => (
+                          <li key={idx} className="leading-relaxed">
+                            · {item}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {guidanceGaps.length > 0 && (
+                    <div className="space-y-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Priority Gaps
+                      </h4>
+                      <ul className="space-y-2 text-sm text-foreground">
+                        {guidanceGaps.map((item, idx) => (
+                          <li key={idx} className="leading-relaxed">
+                            · {item}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                {guidanceSteps.length > 0 && (
+                  <div className="space-y-2 border-t border-border pt-4">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Recommended Action Plan
+                    </h4>
+                    <ol className="space-y-2 text-sm text-muted-foreground">
+                      {guidanceSteps.map((step, idx) => (
+                        <li key={idx} className="flex items-start gap-2.5">
+                          <span className="font-mono text-xs text-primary">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="leading-relaxed">{step}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* AI Improvements Result */}
+            {improvementsResult && (
+              <div className="mt-6 rounded-xl border border-border bg-card p-6 space-y-6">
+                <div className="border-b border-border pb-3">
+                  <h3 className="font-display text-base font-semibold text-foreground">
+                    Resume Improvement Suggestions
+                  </h3>
+                  {improvementsResult.notice && (
+                    <div className="mt-3">
+                      <StatusBanner tone="info">{improvementsResult.notice}</StatusBanner>
+                    </div>
+                  )}
+                  {improvementsResult.summary && (
+                    <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                      {improvementsResult.summary}
+                    </p>
+                  )}
+                </div>
+
+                {bulletRewrites.length > 0 && (
+                  <div className="space-y-4">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Grounded Improvement Opportunities
+                    </h4>
+                    <div className="space-y-3">
+                      {bulletRewrites.map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-border bg-surface-subtle p-4 space-y-2.5 text-sm"
+                        >
+                          {item.title && (
+                            <p className="font-medium text-foreground">{item.title}</p>
+                          )}
+                          {item.original && (
+                            <div>
+                              <span className="text-xs font-medium text-muted-foreground">
+                                Finding
+                              </span>
+                              <p className="mt-0.5 text-muted-foreground">{item.original}</p>
+                            </div>
+                          )}
+                          {item.improved && (
+                            <div>
+                              <span className="text-xs font-medium text-primary">
+                                Suggested refinement
+                              </span>
+                              <p className="mt-0.5 font-medium text-foreground">
+                                {item.improved}
+                              </p>
+                            </div>
+                          )}
+                          {item.rationale && (
+                            <p className="text-xs text-muted-foreground">
+                              Why: {item.rationale}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {improvementsResult.sectionFeedback.length > 0 && (
+                    <div className="space-y-3 border-t border-border pt-4">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Section Feedback
+                      </h4>
+                      <div className="divide-y divide-border">
+                        {improvementsResult.sectionFeedback.map((sec, idx) => (
+                          <div key={idx} className="py-3 first:pt-0 last:pb-0">
+                            <p className="text-sm font-medium text-foreground">
+                              {sec.section || 'Section'}
+                            </p>
+                            {sec.feedback && (
+                              <p className="mt-1 text-sm text-muted-foreground">{sec.feedback}</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                {generalRecs.length > 0 && (
+                  <div className="space-y-2 border-t border-border pt-4">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      General Recommendations
+                    </h4>
+                    <ul className="space-y-2 text-sm text-muted-foreground">
+                      {generalRecs.map((rec, idx) => (
+                        <li key={idx} className="leading-relaxed">
+                          · {rec}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  );
+
+  if (user) {
+    return (
+      <AppShell
+        title="Resume Analysis"
+        subtitle="Deterministic skill evaluation separated cleanly from optional, evidence-grounded AI coaching."
+        action={
+          <Button asChild size="sm" variant="outline">
+            <Link href="/#upload">
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              Upload new version
+            </Link>
+          </Button>
+        }
+      >
+        {body}
+      </AppShell>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-gray-50 to-white dark:from-gray-900 dark:to-gray-950">
-      <nav className="bg-white dark:bg-gray-900 shadow-sm border-b border-gray-200 dark:border-gray-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-16">
-            <div 
-              className="flex items-center cursor-pointer hover:opacity-80 transition-opacity"
-              onClick={() => router.push('/')}
-            >
-              <BookOpen className="h-8 w-8 text-blue-600 dark:text-blue-500" />
-              <span className="ml-2 text-xl font-semibold text-gray-900 dark:text-white">
-                AI Career Advisor
-              </span>
-            </div>
-            <div className="flex items-center space-x-2">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-                onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                aria-label="Toggle theme"
-              >
-                {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
-              </Button>
-              <Button
-                variant="ghost"
-                className="text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-                onClick={() => router.push('/')}
-              >
-                Home
-              </Button>
-              <Button
-                variant="ghost"
-                className="text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-                onClick={() => router.push('/dashboard')}
-              >
-                Dashboard
-              </Button>
-              <Button
-                variant="ghost"
-                className="text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-                onClick={() => router.push('/job-recommendation')}
-              >
-                Job Recommendations
-              </Button>
-              <Button
-                variant="ghost"
-                className="text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-                onClick={() => router.push('/jdxr-analyser')}
-              >
-                Compare with JD
-              </Button>
-              <Button
-                variant="ghost"
-                className="text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-                onClick={() => router.push('/profile')}
-              >
-                Profile
-              </Button>
-              <Button
-                variant="outline"
-                className="text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-                onClick={async () => {
-                  await signOut();
-                  router.replace('/auth/login');
-                }}
-              >
-                Sign Out
-              </Button>
-            </div>
-          </div>
-        </div>
-      </nav>
-
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-10">
-        <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-900 dark:text-white">Analysis Overview</h1>
-            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
-              Personalized insights based on your uploaded resume and career preferences.
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
+      <SiteHeader />
+      <main id="main-content" className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
+        <div className="mb-8 flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
+          <div className="space-y-1">
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+              Resume Analysis
+            </h1>
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              Review your deterministic skill diagnostics and optionally request grounded AI
+              guidance.
             </p>
           </div>
-          <div className="flex items-center gap-3">
-            <div className="rounded-full bg-blue-50 px-4 py-2 text-sm font-medium text-blue-600 dark:bg-blue-500/10 dark:text-blue-300">
-              Overall Fit Score: <span className="font-semibold">{overallInsights.fitScore}%</span>
-            </div>
-            {overallInsights.weekChange != null ? (
-              <span className="rounded-full bg-green-50 px-4 py-2 text-sm font-medium text-green-600 dark:bg-green-500/10 dark:text-green-300">
-                {overallInsights.weekChange >= 0 ? `+${overallInsights.weekChange}` : overallInsights.weekChange}% vs last review
-              </span>
-            ) : (
-              <span className="rounded-full bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
-                Verified Profile Analysis
-              </span>
-            )}
-          </div>
-        </header>
-
-        <div className="rounded-lg border border-gray-200 bg-white/70 p-4 dark:border-gray-800 dark:bg-gray-900/40">
-          <button
-            type="button"
-            onClick={() => setShowTargetJd(!showTargetJd)}
-            className="flex items-center justify-between w-full text-left text-sm font-medium text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400"
-          >
-            <span>Target Job Description Alignment (Optional)</span>
-            <span className="text-xs text-gray-500">{showTargetJd ? 'Hide' : 'Add Target JD'}</span>
-          </button>
-          {showTargetJd && (
-            <div className="mt-3 space-y-2">
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                Paste a target job description to evaluate skill gaps and tailored improvement suggestions against that specific role.
-              </p>
-              <textarea
-                value={targetJobDescription}
-                onChange={(e) => setTargetJobDescription(e.target.value)}
-                placeholder="Paste target job description text here..."
-                maxLength={10000}
-                rows={4}
-                className="w-full rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 p-2 text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-          )}
+          <Button asChild size="sm">
+            <Link href="/#upload">
+              Upload Resume
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </Button>
         </div>
-
-        <section aria-labelledby="ai-guidance-heading">
-          <Card className="border-indigo-200 bg-indigo-50/60 dark:border-indigo-500/30 dark:bg-indigo-500/10">
-            <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div>
-                <CardTitle id="ai-guidance-heading" className="flex items-center gap-2 text-gray-900 dark:text-white">
-                  <Sparkles className="h-5 w-5 text-indigo-500" />
-                  AI Career Guidance
-                </CardTitle>
-                <CardDescription className="dark:text-gray-300">
-                  Optional grounded explanations and next steps based on this deterministic analysis.
-                </CardDescription>
-              </div>
-              <Button
-                type="button"
-                onClick={generateAiGuidance}
-                disabled={aiLoading || !resumeFileId}
-                className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50"
-              >
-                {aiLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
-                {aiLoading ? 'Generating...' : 'Generate AI Guidance'}
-              </Button>
-            </CardHeader>
-            <CardContent>
-              {aiLoading && <p className="text-sm text-gray-600 dark:text-gray-300">Generating grounded guidance...</p>}
-              {!aiLoading && !aiResult && !aiError && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">
-                  AI guidance runs only when you request it. Your deterministic results remain available independently.
-                </p>
-              )}
-              {!aiLoading && aiError && (
-                <div className="flex items-start gap-2 text-sm text-red-700 dark:text-red-200">
-                  <AlertTriangle className="mt-0.5 h-4 w-4" />
-                  <span>{aiError}</span>
-                </div>
-              )}
-              {!aiLoading && aiResult?.ai_status === 'disabled' && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">AI guidance is disabled. Deterministic analysis is unchanged.</p>
-              )}
-              {!aiLoading && aiResult?.ai_status === 'unavailable' && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">
-                  AI guidance is unavailable right now. The deterministic analysis remains the source of truth.
-                </p>
-              )}
-              {!aiLoading && aiResult?.ai_status === 'abstained' && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">
-                  AI guidance abstained because the available evidence was insufficient.
-                </p>
-              )}
-              {!aiLoading && aiResult?.ai_status === 'grounding_failed' && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">
-                  AI guidance could not be safely validated against resume evidence. Deterministic analysis remains available.
-                </p>
-              )}
-              {!aiLoading && aiResult?.ai_status === 'complete' && aiResult.ai && (
-                <div className="space-y-5">
-                  {aiResult.ai.summary && <p className="text-sm leading-6 text-gray-700 dark:text-gray-200">{aiResult.ai.summary}</p>}
-                  <AIItems title="Strengths" items={aiResult.ai.strengths} />
-                  <AIItems title="Priority Improvements" items={aiResult.ai.priority_gaps} />
-                  <AIItems title="Learning Roadmap" items={aiResult.ai.learning_actions} />
-                  <AIItems title="Resume Guidance" items={aiResult.ai.resume_actions} />
-                  <AIItems title="Interview Preparation" items={aiResult.ai.interview_actions} />
-                  {aiResult.ai.confidence_notes?.length ? (
-                    <p className="text-xs text-gray-500 dark:text-gray-400">{aiResult.ai.confidence_notes.join(' ')}</p>
-                  ) : null}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </section>
-
-        <section aria-labelledby="ai-improvement-heading">
-          <Card className="border-emerald-200 bg-emerald-50/60 dark:border-emerald-500/30 dark:bg-emerald-500/10">
-            <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div>
-                <CardTitle id="ai-improvement-heading" className="flex items-center gap-2 text-gray-900 dark:text-white">
-                  <Sparkles className="h-5 w-5 text-emerald-600" />
-                  AI Resume Improvement
-                </CardTitle>
-                <CardDescription className="dark:text-gray-300">
-                  Evidence-based priorities for improving this resume. Deterministic scores remain unchanged.
-                </CardDescription>
-              </div>
-              <Button
-                type="button"
-                onClick={generateResumeImprovements}
-                disabled={improvementLoading || !resumeFileId}
-                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50"
-              >
-                {improvementLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
-                {improvementLoading ? 'Generating...' : 'Generate Resume Improvements'}
-              </Button>
-            </CardHeader>
-            <CardContent>
-              {improvementLoading && <p className="text-sm text-gray-600 dark:text-gray-300">Generating improvement guidance...</p>}
-              {!improvementLoading && !improvementResult && !improvementError && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">Request improvement guidance when you are ready to review your evidence.</p>
-              )}
-              {!improvementLoading && improvementError && (
-                <div className="flex items-start gap-2 text-sm text-red-700 dark:text-red-200">
-                  <AlertTriangle className="mt-0.5 h-4 w-4" />
-                  <span>{improvementError}</span>
-                </div>
-              )}
-              {!improvementLoading && improvementResult?.ai_status === 'disabled' && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">AI improvement guidance is disabled. Deterministic analysis is unchanged.</p>
-              )}
-              {!improvementLoading && improvementResult?.ai_status === 'unavailable' && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">AI improvement guidance is temporarily unavailable. Your deterministic analysis is still available.</p>
-              )}
-              {!improvementLoading && improvementResult?.ai_status === 'grounding_failed' && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">AI guidance could not be safely validated. Your deterministic results remain available.</p>
-              )}
-              {!improvementLoading && improvementResult?.ai_status === 'complete' && improvementResult.ai && (
-                <div className="space-y-4">
-                  {improvementResult.ai.summary && <p className="text-sm leading-6 text-gray-700 dark:text-gray-200">{improvementResult.ai.summary}</p>}
-                  <AIImprovementItems items={improvementResult.ai.improvements} />
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </section>
-
-        <section className="grid gap-6 md:grid-cols-3">
-          <Card className="dark:bg-gray-900/60 dark:border-gray-800">
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-300">
-                Role Alignment
-              </CardTitle>
-              <Target className="h-4 w-4 text-blue-500" />
-            </CardHeader>
-            <CardContent>
-              <p className="text-2xl font-bold text-gray-900 dark:text-white">{metrics.role_alignment}</p>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                Matches highlight strong alignment with analytical roles.
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card className="dark:bg-gray-900/60 dark:border-gray-800">
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-300">
-                Skill Coverage
-              </CardTitle>
-              <TrendingUp className="h-4 w-4 text-emerald-500" />
-            </CardHeader>
-            <CardContent>
-              <p className="text-2xl font-bold text-gray-900 dark:text-white">{skillCoverage}%</p>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                Current resume evidence across skills, projects, and experience.
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card className="dark:bg-gray-900/60 dark:border-gray-800">
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-gray-500 dark:text-gray-300">
-                Readiness Actions
-              </CardTitle>
-              <ClipboardCheck className="h-4 w-4 text-purple-500" />
-            </CardHeader>
-            <CardContent>
-              <p className="text-2xl font-bold text-gray-900 dark:text-white">{metrics.readiness_actions_count} steps</p>
-              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                Focus areas to elevate your profile for target roles.
-              </p>
-            </CardContent>
-          </Card>
-        </section>
-
-        <section className="grid gap-6 lg:grid-cols-3">
-          <Card className="lg:col-span-2 dark:bg-gray-900/60 dark:border-gray-800">
-            <CardHeader>
-              <div className="flex items-start justify-between">
-                <div>
-                  <CardTitle className="text-gray-900 dark:text-white">Insights Breakdown</CardTitle>
-                  <CardDescription className="dark:text-gray-400">
-                    Key highlights extracted from your latest resume analysis.
-                  </CardDescription>
-                </div>
-                <BarChart3 className="h-6 w-6 text-blue-500" />
-              </div>
-            </CardHeader>
-            <CardContent>
-              <ul className="space-y-4">
-                {overallInsights.highlights.map((highlight: string) => (
-                  <li
-                    key={highlight}
-                    className="flex items-start gap-3 rounded-lg bg-gray-50 px-4 py-3 text-sm text-gray-700 dark:bg-gray-800/80 dark:text-gray-200"
-                  >
-                    <Lightbulb className="mt-0.5 h-4 w-4 text-amber-500" />
-                    <span>{highlight}</span>
-                  </li>
-                ))}
-              </ul>
-            </CardContent>
-          </Card>
-
-          <Card className="dark:bg-gray-900/60 dark:border-gray-800">
-            <CardHeader>
-              <CardTitle className="text-gray-900 dark:text-white">Skill Strengths</CardTitle>
-              <CardDescription className="dark:text-gray-400">
-                Skill evidence scores based on resume sections.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {skillProgress.map((skill: { name: string; level: number }) => (
-                <div key={skill.name}>
-                  <div className="flex items-center justify-between text-sm font-medium text-gray-700 dark:text-gray-200">
-                    <span>{skill.name}</span>
-                    <span>{skill.level}%</span>
-                  </div>
-                  <div className="mt-2 h-2 w-full rounded-full bg-gray-200 dark:bg-gray-700">
-                    <div
-                      className="h-2 rounded-full bg-gradient-to-r from-blue-500 to-indigo-500"
-                      style={{ width: `${skill.level}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </CardContent>
-          </Card>
-        </section>
-
-        <section className="grid gap-6 lg:grid-cols-2">
-          <Card className="dark:bg-gray-900/60 dark:border-gray-800">
-            <CardHeader>
-              <CardTitle className="text-gray-900 dark:text-white">Top Role Matches</CardTitle>
-              <CardDescription className="dark:text-gray-400">
-                Roles that best align with your current capabilities.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {roleMatches.map((role: { title: string; match: number; summary: string }) => (
-                <div
-                  key={role.title}
-                  className="rounded-xl border border-gray-200 bg-white/70 p-4 backdrop-blur dark:border-gray-800 dark:bg-gray-800/60"
-                >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{role.title}</h3>
-                      <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">{role.summary}</p>
-                    </div>
-                    <span className="rounded-full bg-blue-100 px-3 py-1 text-sm font-semibold text-blue-700 dark:bg-blue-500/20 dark:text-blue-200">
-                      {role.match}% match
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </CardContent>
-          </Card>
-
-          <Card className="dark:bg-gray-900/60 dark:border-gray-800">
-            <CardHeader>
-              <CardTitle className="text-gray-900 dark:text-white">Next Best Actions</CardTitle>
-              <CardDescription className="dark:text-gray-400">
-                High-leverage steps to continue strengthening your profile.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <ol className="space-y-4">
-                {nextActions.map((action: { title: string; description: string }, index: number) => (
-                  <li key={action.title} className="flex gap-4">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-500/10 text-sm font-semibold text-blue-600 dark:bg-blue-500/20 dark:text-blue-200">
-                      {index + 1}
-                    </span>
-                    <div>
-                      <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{action.title}</h3>
-                      <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{action.description}</p>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </CardContent>
-          </Card>
-        </section>
+        {body}
       </main>
+      <SiteFooter />
     </div>
-  );
-}
-
-function sanitizeAnalysisForStorage(analysis: any) {
-  if (!analysis || typeof analysis !== 'object') return analysis;
-  const candidateInfo = analysis.candidate_info && typeof analysis.candidate_info === 'object'
-    ? analysis.candidate_info
-    : {};
-  const { name: _name, email: _email, phone: _phone, ...safeCandidateInfo } = candidateInfo;
-  return { ...analysis, candidate_info: safeCandidateInfo };
-}
-
-function AIItems({ title, items }: { title: string; items?: Array<{ text: string }> }) {
-  if (!items?.length) return null;
-  return (
-    <div>
-      <h3 className="text-sm font-semibold text-gray-900 dark:text-white">{title}</h3>
-      <ul className="mt-2 space-y-2">
-        {items.map((item, index) => (
-          <li key={title + '-' + index} className="rounded-lg border border-indigo-100 bg-white/70 px-3 py-2 text-sm text-gray-700 dark:border-indigo-500/20 dark:bg-gray-900/40 dark:text-gray-200">
-            {item.text}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function AIImprovementItems({ items }: { items?: AIImprovementItem[] }) {
-  if (!items?.length) return <p className="text-sm text-gray-600 dark:text-gray-300">No grounded improvement priorities were available.</p>;
-  return (
-    <div className="space-y-3">
-      <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Top Priorities</h3>
-      {items.map((item) => (
-        <article key={item.improvement_id} className="rounded-lg border border-emerald-100 bg-white/70 p-4 dark:border-emerald-500/20 dark:bg-gray-900/40">
-          <div className="flex flex-wrap items-center gap-2">
-            <h4 className="font-semibold text-gray-900 dark:text-white">{item.title}</h4>
-            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">{item.priority}</span>
-            <span className="text-xs text-gray-500 dark:text-gray-400">{item.fact_status.replaceAll('_', ' ')}</span>
-          </div>
-          <p className="mt-2 text-sm text-gray-700 dark:text-gray-200"><strong>Why:</strong> {item.problem}</p>
-          <p className="mt-2 text-sm text-gray-700 dark:text-gray-200"><strong>Action:</strong> {item.recommendation}</p>
-          {item.evidence_reference_ids.length > 0 && (
-            <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Evidence: {item.evidence_reference_ids.join(', ')}</p>
-          )}
-        </article>
-      ))}
-      <p className="text-xs text-gray-500 dark:text-gray-400">Only add information that is true and verifiable.</p>
-    </div>
-  );
-}
-
-export default function AnalysisPage() {
-  return (
-    <ProtectedRoute>
-      <AnalysisContent />
-    </ProtectedRoute>
   );
 }

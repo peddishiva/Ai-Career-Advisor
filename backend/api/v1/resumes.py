@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import hashlib
+import logging
 from pathlib import Path
 import tempfile
 from typing import Annotated
@@ -42,6 +43,7 @@ from services.storage_service import (
 )
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 resume_repository = ResumeRepository()
 parser = ResumeParser()
@@ -364,9 +366,10 @@ def delete_resume(
         raise
     except Exception as exc:
         db.rollback()
+        logger.exception("Database deletion failed for resume_id=%s", resume_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Database deletion failed: {exc}",
+            detail="Database deletion failed. Please try again.",
         ) from exc
 
     # 2. Attempt storage deletion outside the database transaction

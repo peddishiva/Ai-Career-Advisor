@@ -145,9 +145,11 @@ class TestPhase3ESecurity(unittest.TestCase):
             )
 
     def test_public_test_page_does_not_inject_html(self):
-        page = (Path(__file__).resolve().parents[2] / "frontend" / "public" / "test-connection.html").read_text(encoding="utf-8")
-        self.assertNotIn("resultDiv.innerHTML", page)
-        self.assertNotIn("dangerouslySetInnerHTML", page)
+        page_path = Path(__file__).resolve().parents[2] / "frontend" / "public" / "test-connection.html"
+        self.assertFalse(
+            page_path.exists(),
+            "Obsolete public debug page frontend/public/test-connection.html should remain removed.",
+        )
 
 
 if __name__ == "__main__":

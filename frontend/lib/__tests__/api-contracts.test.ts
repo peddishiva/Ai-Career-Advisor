@@ -1,0 +1,297 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ApiConfigError,
+  extractApiErrorMessage,
+  resolveApiBaseUrl,
+} from '../api/api-config';
+import {
+  buildAnonymousAiGuidanceRequest,
+  buildAnonymousAiImprovementsUrl,
+  buildAuthenticatedAiGuidancePayload,
+  buildAuthenticatedAiImprovementsPayload,
+  buildJdxrEndpoints,
+  extractJdxrSessionId,
+  normalizeAiGuidanceResponse,
+  normalizeAiImprovementsResponse,
+  normalizeDeterministicAnalysis,
+  normalizeJdxrAnalyzeResponse,
+  selectActiveResume,
+  unwrapAnonymousUpload,
+  unwrapAuthenticatedUpload,
+} from '../api/contracts';
+
+test('resolveApiBaseUrl defaults to http://localhost:5000 in development', () => {
+  assert.equal(
+    resolveApiBaseUrl({ envUrl: '', nodeEnv: 'development' }),
+    'http://localhost:5000'
+  );
+  assert.equal(
+    resolveApiBaseUrl({ envUrl: 'http://localhost:8000/', nodeEnv: 'development' }),
+    'http://localhost:8000'
+  );
+});
+
+test('resolveApiBaseUrl requires explicit HTTPS non-localhost URL in production', () => {
+  assert.throws(
+    () => resolveApiBaseUrl({ envUrl: '', nodeEnv: 'production' }),
+    ApiConfigError
+  );
+  assert.throws(
+    () => resolveApiBaseUrl({ envUrl: 'http://api.example.com', nodeEnv: 'production' }),
+    ApiConfigError
+  );
+  assert.throws(
+    () => resolveApiBaseUrl({ envUrl: 'https://localhost:5000', nodeEnv: 'production' }),
+    ApiConfigError
+  );
+  assert.throws(
+    () => resolveApiBaseUrl({ envUrl: 'https://127.0.0.1:5000', nodeEnv: 'production' }),
+    ApiConfigError
+  );
+  assert.throws(
+    () => resolveApiBaseUrl({ envUrl: 'not-a-url', nodeEnv: 'production' }),
+    ApiConfigError
+  );
+  assert.equal(
+    resolveApiBaseUrl({ envUrl: 'https://api.aicareeradvisor.example.com///', nodeEnv: 'production' }),
+    'https://api.aicareeradvisor.example.com'
+  );
+});
+
+test('extractApiErrorMessage supports FastAPI detail and structured message payloads', () => {
+  assert.equal(
+    extractApiErrorMessage({ message: 'Structured failure' }, 'Fallback'),
+    'Structured failure'
+  );
+  assert.equal(
+    extractApiErrorMessage({ detail: 'Database deletion failed. Please try again.' }, 'Fallback'),
+    'Database deletion failed. Please try again.'
+  );
+  assert.equal(extractApiErrorMessage(null, 'Fallback'), 'Fallback');
+});
+
+test('JDxR session ID extraction and endpoint builders match backend/routes/jdxr.py', () => {
+  assert.equal(
+    extractJdxrSessionId({
+      success: true,
+      session: { session_id: 'sess-1234', status: 'created' },
+    }),
+    'sess-1234'
+  );
+  assert.equal(extractJdxrSessionId({ session_id: 'legacy-id' }), 'legacy-id');
+  assert.equal(extractJdxrSessionId({ success: true }), null);
+
+  const endpoints = buildJdxrEndpoints('https://api.example.com', 'sess/123');
+  assert.equal(endpoints.jd, 'https://api.example.com/api/jdxr/session/sess%2F123/jd');
+  assert.equal(endpoints.resume, 'https://api.example.com/api/jdxr/session/sess%2F123/resume');
+  assert.equal(endpoints.analyze, 'https://api.example.com/api/jdxr/session/sess%2F123/analyze');
+  assert.equal(endpoints.ai, 'https://api.example.com/api/jdxr/session/sess%2F123/ai');
+  assert.equal(
+    endpoints.aiImprovements,
+    'https://api.example.com/api/jdxr/session/sess%2F123/ai/improvements'
+  );
+});
+
+test('normalizeJdxrAnalyzeResponse maps backend { session, job, match } payload', () => {
+  const normalized = normalizeJdxrAnalyzeResponse({
+    success: true,
+    session: { session_id: 'sess-1' },
+    job: { job_title: 'Senior Backend Engineer' },
+    match: {
+      score: 84,
+      readiness: 'Strong Match',
+      required_skills: {
+        score: 90,
+        matched: [{ skill: 'Python' }, { skill: 'FastAPI' }],
+        missing: [{ skill: 'Kubernetes' }],
+        partial: [{ skill: 'PostgreSQL' }],
+      },
+      preferred_skills: {
+        score: 75,
+        matched: ['Docker'],
+        missing: ['Terraform'],
+      },
+      experience_alignment: { score: 82 },
+      project_alignment: { score: 80 },
+      strengths: ['Strong Python microservices background'],
+      critical_gaps: ['Add container orchestration depth'],
+      recommendations: ['Highlight PostgreSQL query tuning'],
+    },
+  });
+
+  assert.equal(normalized.overall_score, 84);
+  assert.equal(normalized.job_title, 'Senior Backend Engineer');
+  assert.deepEqual(normalized.matched_skills, ['Python', 'FastAPI', 'Docker']);
+  assert.deepEqual(normalized.missing_skills, ['Kubernetes', 'PostgreSQL', 'Terraform']);
+  assert.equal(normalized.score_breakdown?.required_skills, 90);
+  assert.equal(normalized.score_breakdown?.preferred_skills, 75);
+  assert.equal(normalized.score_breakdown?.experience, 82);
+  assert.equal(normalized.score_breakdown?.semantic_similarity, 80);
+});
+
+test('authenticated & anonymous upload unwrapping and active resume selection preserve isolation', () => {
+  const authResult = unwrapAuthenticatedUpload({
+    success: true,
+    file_id: 'res-abc',
+    resume: { id: 'res-abc', filename: 'resume.pdf', is_active: true },
+    analysis: {
+      overall_insights: { fit_score: 88, highlights: ['Strong API design'] },
+      raw_text: 'must be stripped before browser storage',
+    },
+  });
+  assert.equal(authResult.resumeId, 'res-abc');
+  assert.equal(authResult.filename, 'resume.pdf');
+  assert.equal('raw_text' in authResult.analysis, false);
+
+  const anonResult = unwrapAnonymousUpload({
+    success: true,
+    file_id: 'anon-999',
+    analysis: {
+      metadata: { file_id: 'anon-999', filename: 'guest.docx' },
+      overall_insights: { fit_score: 79 },
+      extracted_text: 'must be stripped',
+    },
+  });
+  assert.equal(anonResult.fileId, 'anon-999');
+  assert.equal(anonResult.filename, 'guest.docx');
+  assert.equal('extracted_text' in anonResult.analysis, false);
+
+  const selected = selectActiveResume([
+    { id: 'r1', filename: 'old.pdf', is_active: false },
+    { id: 'r2', filename: 'active.pdf', is_active: true },
+  ]);
+  assert.equal(selected?.id, 'r2');
+
+  const fallbackLatest = selectActiveResume([
+    { id: 'r3', filename: 'latest.pdf', is_active: false },
+    { id: 'r4', filename: 'older.pdf', is_active: false },
+  ]);
+  assert.equal(fallbackLatest?.id, 'r3');
+});
+
+test('normalizeDeterministicAnalysis reads canonical backend AnalysisService fields', () => {
+  const normalized = normalizeDeterministicAnalysis(
+    {
+      overall_insights: {
+        fit_score: 86.4,
+        highlights: ['Clear backend impact', 'Quantified delivery metrics'],
+      },
+      metrics: {
+        role_alignment: 'Backend Engineer',
+      },
+      skill_strengths: [
+        { name: 'Python', score: 92 },
+        { name: 'FastAPI', score: 88 },
+      ],
+      role_matches: [
+        { title: 'Backend Engineer', match: 91, summary: 'High overlap' },
+      ],
+      next_actions: ['Add system architecture metrics'],
+      candidate_info: { skills_count: 14 },
+      metadata: { file_id: 'res-1', filename: 'cv.pdf' },
+    },
+    { resumeId: 'res-1' }
+  );
+
+  assert.ok(normalized);
+  assert.equal(normalized.score, 86);
+  assert.equal(normalized.filename, 'cv.pdf');
+  assert.equal(normalized.skillsCount, 14);
+  assert.equal(normalized.roleAlignment, 'Backend Engineer');
+  assert.deepEqual(normalized.highlights, ['Clear backend impact', 'Quantified delivery metrics']);
+  assert.equal(normalized.skillProgress[0].name, 'Python');
+  assert.equal(normalized.roleMatches[0].title, 'Backend Engineer');
+  assert.deepEqual(normalized.nextActions, ['Add system architecture metrics']);
+});
+
+test('authenticated AI request builders emit only Pydantic-allowed fields (extra=forbid safe)', () => {
+  const guidanceNoJd = buildAuthenticatedAiGuidancePayload();
+  assert.deepEqual(Object.keys(guidanceNoJd), ['task']);
+  assert.equal(guidanceNoJd.task, 'resume_career_guidance');
+  assert.equal('analysis_data' in guidanceNoJd, false);
+  assert.equal('job_description' in guidanceNoJd, false);
+
+  const guidanceWithJd = buildAuthenticatedAiGuidancePayload('  Senior Python Role  ');
+  assert.deepEqual(guidanceWithJd, {
+    task: 'resume_career_guidance',
+    target_job_description: 'Senior Python Role',
+  });
+
+  const improvementsEmpty = buildAuthenticatedAiImprovementsPayload('   ');
+  assert.deepEqual(improvementsEmpty, {});
+
+  const improvementsWithJd = buildAuthenticatedAiImprovementsPayload('Staff Engineer');
+  assert.deepEqual(improvementsWithJd, {
+    target_job_description: 'Staff Engineer',
+  });
+});
+
+test('anonymous AI endpoints target backend/routes/analysis.py with file_id query param', () => {
+  const guidanceReq = buildAnonymousAiGuidanceRequest('https://api.example.com', 'file-42');
+  assert.equal(guidanceReq.url, 'https://api.example.com/api/analysis/ai?file_id=file-42');
+  assert.deepEqual(guidanceReq.body, { task: 'resume_career_guidance' });
+
+  const improvementsUrl = buildAnonymousAiImprovementsUrl('https://api.example.com', 'file-42');
+  assert.equal(
+    improvementsUrl,
+    'https://api.example.com/api/analysis/ai/improvements?file_id=file-42'
+  );
+});
+
+test('AI response normalizers handle complete responses and disabled/grounding_failed notices', () => {
+  const guidanceComplete = normalizeAiGuidanceResponse({
+    success: true,
+    ai_status: 'complete',
+    ai: {
+      status: 'complete',
+      summary: 'Strong backend trajectory.',
+      strengths: [{ text: 'Solid FastAPI API design' }],
+      priority_gaps: [{ text: 'Add cloud deployment evidence' }],
+      learning_actions: [{ text: 'Practice distributed tracing' }],
+      resume_actions: [{ text: 'Quantify API latency improvements' }],
+      interview_actions: [{ text: 'Prepare SQL indexing walkthroughs' }],
+      confidence_notes: ['Grounded in deterministic analysis'],
+    },
+  });
+  assert.equal(guidanceComplete.status, 'complete');
+  assert.equal(guidanceComplete.notice, undefined);
+  assert.equal(guidanceComplete.summary, 'Strong backend trajectory.');
+  assert.deepEqual(guidanceComplete.strengths, ['Solid FastAPI API design']);
+  assert.deepEqual(guidanceComplete.gaps, ['Add cloud deployment evidence']);
+  assert.equal(guidanceComplete.actionPlan.length, 3);
+
+  const guidanceDisabled = normalizeAiGuidanceResponse({
+    success: true,
+    ai_status: 'disabled',
+    ai: { status: 'disabled', summary: '' },
+  });
+  assert.equal(guidanceDisabled.status, 'disabled');
+  assert.ok(guidanceDisabled.notice?.includes('disabled'));
+
+  const improvementsComplete = normalizeAiImprovementsResponse({
+    success: true,
+    ai_status: 'complete',
+    ai: {
+      status: 'complete',
+      summary: 'Focused bullet revisions.',
+      improvements: [
+        {
+          title: 'Quantify scale',
+          problem: 'Built backend APIs',
+          recommendation: 'Built FastAPI endpoints serving 10k requests/day',
+          category: 'impact',
+          priority: 'high',
+          action_type: 'rewrite_suggestion',
+          fact_status: 'verified_evidence',
+        },
+      ],
+    },
+  });
+  assert.equal(improvementsComplete.suggestions.length, 1);
+  assert.equal(improvementsComplete.suggestions[0].original, 'Built backend APIs');
+  assert.equal(
+    improvementsComplete.suggestions[0].improved,
+    'Built FastAPI endpoints serving 10k requests/day'
+  );
+});

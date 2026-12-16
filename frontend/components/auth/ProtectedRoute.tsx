@@ -4,32 +4,37 @@ import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth/auth-context';
 
-interface ProtectedRouteProps {
-  children: React.ReactNode;
-}
-
-export function ProtectedRoute({ children }: ProtectedRouteProps) {
+export function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { user, loading, isPasswordRecovery } = useAuth();
   const router = useRouter();
-  const { loading, user } = useAuth();
 
   useEffect(() => {
-    if (!loading && !user) {
-      router.replace('/auth/login');
+    if (!loading) {
+      if (!user) {
+        router.replace('/auth/login');
+      } else if (isPasswordRecovery) {
+        router.replace('/auth/reset-password');
+      }
     }
-  }, [loading, user, router]);
+  }, [isPasswordRecovery, loading, router, user]);
 
   if (loading) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-gray-50 px-4 py-12 dark:bg-gray-950">
-        <div className="flex flex-col items-center space-y-3">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
-          <p className="text-sm text-gray-500 dark:text-gray-400">Checking your session...</p>
-        </div>
+      <main
+        id="main-content"
+        className="flex min-h-screen flex-col items-center justify-center bg-background px-4"
+        aria-busy="true"
+      >
+        <div
+          className="h-7 w-7 animate-spin rounded-full border-2 border-border border-t-primary"
+          aria-hidden="true"
+        />
+        <p className="mt-3 text-sm text-muted-foreground">Loading your workspace...</p>
       </main>
     );
   }
 
-  if (!user) {
+  if (!user || isPasswordRecovery) {
     return null;
   }
 

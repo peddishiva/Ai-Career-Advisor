@@ -1,6 +1,5 @@
 import { supabase } from '@/lib/supabase';
-
-const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+import { ApiConfigError, extractApiErrorMessage, resolveApiBaseUrl } from '@/lib/api/api-config';
 
 export class ApiError extends Error {
   status: number;
@@ -15,6 +14,17 @@ export class ApiError extends Error {
 export async function authenticatedApiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!supabase) {
     throw new ApiError(503, 'Authentication is not configured for this environment.');
+  }
+
+  let apiUrl: string;
+  try {
+    apiUrl = resolveApiBaseUrl();
+  } catch (err) {
+    const message =
+      err instanceof ApiConfigError
+        ? err.message
+        : 'Backend API URL is not configured for this environment.';
+    throw new ApiError(503, message);
   }
 
   const { data, error } = await supabase.auth.getSession();
@@ -40,12 +50,7 @@ export async function authenticatedApiRequest<T>(path: string, init: RequestInit
     if (response.status === 401) {
       throw new ApiError(401, 'Your session has expired. Please sign in again.');
     }
-    const message =
-      typeof payload.detail === 'string'
-        ? payload.detail
-        : typeof payload.message === 'string'
-        ? payload.message
-        : 'The request could not be completed.';
+    const message = extractApiErrorMessage(payload, 'The request could not be completed.');
     throw new ApiError(response.status, message);
   }
 

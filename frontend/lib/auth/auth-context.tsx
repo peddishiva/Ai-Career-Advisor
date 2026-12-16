@@ -95,30 +95,31 @@ export function clearUserAccountStorage(): void {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(supabase));
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
 
   useEffect(() => {
     if (!supabase) {
-      setLoading(false);
       return undefined;
     }
 
     let mounted = true;
-
-    // Detect recovery in hash if present on initial mount
-    if (typeof window !== 'undefined') {
-      const hash = window.location.hash;
-      if (hash && (hash.includes('type=recovery') || hash.includes('type%3Drecovery'))) {
-        setIsPasswordRecovery(true);
-      }
-    }
+    const hasRecoveryHash =
+      typeof window !== 'undefined' &&
+      Boolean(
+        window.location.hash &&
+          (window.location.hash.includes('type=recovery') ||
+            window.location.hash.includes('type%3Drecovery'))
+      );
 
     // Retrieve initial session on startup
     void supabase.auth
       .getSession()
       .then(({ data, error }) => {
         if (!mounted) return;
+        if (hasRecoveryHash) {
+          setIsPasswordRecovery(true);
+        }
         if (error) {
           setSession(null);
         } else {
@@ -128,6 +129,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       })
       .catch(() => {
         if (mounted) {
+          if (hasRecoveryHash) {
+            setIsPasswordRecovery(true);
+          }
           setSession(null);
           setLoading(false);
         }

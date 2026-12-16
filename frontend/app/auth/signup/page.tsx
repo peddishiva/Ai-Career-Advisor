@@ -3,8 +3,11 @@
 import Link from 'next/link';
 import { FormEvent, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { StatusBanner } from '@/components/ui/status-banner';
+import { AuthShell } from '@/components/auth/AuthShell';
 import { useAuth } from '@/lib/auth/auth-context';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -34,11 +37,16 @@ export default function SignupPage() {
 
   if (loading) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-gray-50 px-4 py-16 dark:bg-gray-950">
-        <div className="flex flex-col items-center space-y-3">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
-          <p className="text-sm text-gray-500 dark:text-gray-400">Loading session...</p>
-        </div>
+      <main
+        id="main-content"
+        className="flex min-h-screen flex-col items-center justify-center bg-background px-4"
+        aria-busy="true"
+      >
+        <div
+          className="h-7 w-7 animate-spin rounded-full border-2 border-border border-t-primary"
+          aria-hidden="true"
+        />
+        <p className="mt-3 text-sm text-muted-foreground">Loading session...</p>
       </main>
     );
   }
@@ -93,7 +101,9 @@ export default function SignupPage() {
         setError(result.error);
         setSubmitting(false);
       } else if (result.requiresEmailConfirmation) {
-        setMessage('Account created! Please check your email to confirm your account, then sign in.');
+        setMessage(
+          'Account created. Check your email to confirm your address, then sign in.'
+        );
         setSubmitting(false);
       } else {
         router.push('/dashboard');
@@ -105,153 +115,180 @@ export default function SignupPage() {
   }
 
   return (
-    <main className="min-h-screen bg-gray-50 px-4 py-16 dark:bg-gray-950">
-      <Card className="mx-auto max-w-md">
-        <CardHeader>
-          <CardTitle>Create an account</CardTitle>
-          <CardDescription>Your authentication identity is managed securely by Supabase Auth.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {!configured && (
-            <p className="mb-4 rounded-md bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-              Authentication is not configured in this environment.
+    <AuthShell
+      title="Create an account"
+      description="Persist resume analyses, compare roles with JDxR, and keep your career history private."
+      footer={
+        <p>
+          Already have an account?{' '}
+          <Link
+            href="/auth/login"
+            className="font-medium text-primary underline-offset-4 hover:underline"
+          >
+            Sign in
+          </Link>
+        </p>
+      }
+    >
+      {!configured && (
+        <div className="mb-5">
+          <StatusBanner tone="warning">
+            Authentication is not configured in this environment. Set Supabase environment variables
+            to enable account registration.
+          </StatusBanner>
+        </div>
+      )}
+
+      <form className="space-y-4" onSubmit={handleSubmit} noValidate>
+        <div className="space-y-1.5">
+          <label className="block text-sm font-medium text-foreground" htmlFor="signup-name">
+            Display name <span className="font-normal text-muted-foreground">(optional)</span>
+          </label>
+          <Input
+            id="signup-name"
+            type="text"
+            autoComplete="name"
+            value={displayName}
+            maxLength={200}
+            disabled={!configured || submitting}
+            onChange={(event) => {
+              setDisplayName(event.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="How you would like to be addressed"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-sm font-medium text-foreground" htmlFor="signup-email">
+            Email address
+          </label>
+          <Input
+            id="signup-email"
+            type="email"
+            autoComplete="email"
+            value={email}
+            disabled={!configured || submitting}
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? 'signup-error' : undefined}
+            onChange={(event) => {
+              setEmail(event.target.value);
+              if (error) setError(null);
+            }}
+            placeholder="name@example.com"
+            required
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-sm font-medium text-foreground" htmlFor="signup-password">
+            Password
+          </label>
+          <div className="relative">
+            <Input
+              id="signup-password"
+              type={showPassword ? 'text' : 'password'}
+              autoComplete="new-password"
+              value={password}
+              disabled={!configured || submitting}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? 'signup-error' : 'password-hint'}
+              onChange={(event) => {
+                setPassword(event.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="At least 6 characters"
+              className="pr-10"
+              required
+              minLength={6}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {showPassword ? (
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Eye className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+          <p id="password-hint" className="text-xs text-muted-foreground">
+            Minimum 6 characters. Managed securely by Supabase Auth.
+          </p>
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            className="block text-sm font-medium text-foreground"
+            htmlFor="signup-confirm-password"
+          >
+            Confirm password
+          </label>
+          <div className="relative">
+            <Input
+              id="signup-confirm-password"
+              type={showConfirmPassword ? 'text' : 'password'}
+              autoComplete="new-password"
+              value={confirmPassword}
+              disabled={!configured || submitting}
+              aria-invalid={Boolean(error || (confirmPassword && password !== confirmPassword))}
+              aria-describedby={error ? 'signup-error' : undefined}
+              onChange={(event) => {
+                setConfirmPassword(event.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="Repeat your password"
+              className="pr-10"
+              required
+              minLength={6}
+            />
+            <button
+              type="button"
+              onClick={() => setShowConfirmPassword((prev) => !prev)}
+              aria-label={
+                showConfirmPassword ? 'Hide confirmation password' : 'Show confirmation password'
+              }
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {showConfirmPassword ? (
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Eye className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+          {confirmPassword && password !== confirmPassword && (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              Passwords do not match yet.
             </p>
           )}
-          <form className="space-y-4" onSubmit={handleSubmit} noValidate>
-            <div>
-              <label className="block text-sm font-medium" htmlFor="signup-name">
-                Display name (optional)
-              </label>
-              <input
-                id="signup-name"
-                className="mt-1 w-full rounded-md border px-3 py-2 text-sm bg-white dark:bg-gray-900 dark:border-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-950"
-                type="text"
-                autoComplete="name"
-                value={displayName}
-                maxLength={200}
-                disabled={!configured || submitting}
-                onChange={(event) => {
-                  setDisplayName(event.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder="How you'd like to be called"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium" htmlFor="signup-email">
-                Email
-              </label>
-              <input
-                id="signup-email"
-                className="mt-1 w-full rounded-md border px-3 py-2 text-sm bg-white dark:bg-gray-900 dark:border-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-950"
-                type="email"
-                autoComplete="email"
-                value={email}
-                disabled={!configured || submitting}
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? 'signup-error' : undefined}
-                onChange={(event) => {
-                  setEmail(event.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder="name@example.com"
-                required
-              />
-            </div>
-            <div>
-              <div className="flex items-center justify-between">
-                <label className="block text-sm font-medium" htmlFor="signup-password">
-                  Password
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
-              <input
-                id="signup-password"
-                className="mt-1 w-full rounded-md border px-3 py-2 text-sm bg-white dark:bg-gray-900 dark:border-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-950"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={password}
-                disabled={!configured || submitting}
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? 'signup-error' : 'password-hint'}
-                onChange={(event) => {
-                  setPassword(event.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder="At least 6 characters"
-                required
-                minLength={6}
-              />
-              <p id="password-hint" className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                Minimum 6 characters.
-              </p>
-            </div>
-            <div>
-              <div className="flex items-center justify-between">
-                <label className="block text-sm font-medium" htmlFor="signup-confirm-password">
-                  Confirm password
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                  className="text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
-                  aria-label={showConfirmPassword ? 'Hide confirmation password' : 'Show confirmation password'}
-                >
-                  {showConfirmPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
-              <input
-                id="signup-confirm-password"
-                className="mt-1 w-full rounded-md border px-3 py-2 text-sm bg-white dark:bg-gray-900 dark:border-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-950"
-                type={showConfirmPassword ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={confirmPassword}
-                disabled={!configured || submitting}
-                aria-invalid={Boolean(error || (confirmPassword && password !== confirmPassword))}
-                aria-describedby={error ? 'signup-error' : undefined}
-                onChange={(event) => {
-                  setConfirmPassword(event.target.value);
-                  if (error) setError(null);
-                }}
-                placeholder="Repeat your password"
-                required
-                minLength={6}
-              />
-              {confirmPassword && password !== confirmPassword && (
-                <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-                  Passwords do not match yet.
-                </p>
-              )}
-            </div>
-            {error && (
-              <p id="signup-error" className="text-sm text-red-600 dark:text-red-400" role="alert">
-                {error}
-              </p>
-            )}
-            {message && (
-              <p className="rounded-md bg-green-50 p-3 text-sm text-green-700 dark:bg-green-950/40 dark:text-green-300" role="status">
-                {message}
-              </p>
-            )}
-            <Button className="w-full" type="submit" disabled={!configured || submitting}>
-              {submitting ? 'Creating account...' : 'Create account'}
-            </Button>
-          </form>
-          <p className="mt-6 text-sm text-gray-600 dark:text-gray-400">
-            Already registered?{' '}
-            <Link className="text-blue-600 underline dark:text-blue-400" href="/auth/login">
-              Sign in
-            </Link>
-          </p>
-        </CardContent>
-      </Card>
-    </main>
+        </div>
+
+        {error && (
+          <StatusBanner tone="error" role="alert">
+            <span id="signup-error">{error}</span>
+          </StatusBanner>
+        )}
+
+        {message && (
+          <StatusBanner tone="success" role="status">
+            {message}
+          </StatusBanner>
+        )}
+
+        <Button
+          className="w-full"
+          size="lg"
+          type="submit"
+          disabled={!configured || submitting}
+          isLoading={submitting}
+        >
+          {submitting ? 'Creating account...' : 'Create account'}
+        </Button>
+      </form>
+    </AuthShell>
   );
 }

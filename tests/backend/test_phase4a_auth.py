@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -18,7 +19,7 @@ sys.path.insert(0, str(backend_path))
 from api.v1.profile import ProfileResponse  # noqa: E402
 from auth.dependencies import get_auth_verifier, require_authenticated_user  # noqa: E402
 from auth.jwt_verifier import AuthenticationError, JWTVerifier  # noqa: E402
-from config.auth_config import AuthConfig  # noqa: E402
+from config.auth_config import AuthConfig, load_auth_config  # noqa: E402
 from db.base import Base  # noqa: E402
 from db.session import get_db  # noqa: E402
 from main import app  # noqa: E402
@@ -159,6 +160,83 @@ class TestPhase4AAuth(unittest.TestCase):
         ensure_user_scope(user, "user-one")
         with self.assertRaises(OwnershipError):
             ensure_user_scope(user, "user-two")
+
+    def test_load_auth_config_defaults_to_hs256_and_requires_secret(self):
+        env = {
+            "SUPABASE_URL": "https://phase4a-test.supabase.co",
+            "SUPABASE_JWT_SECRET": "unit-test-hs256-secret-0123456789abcdef",
+        }
+        with patch.dict("os.environ", env, clear=True):
+            cfg = load_auth_config()
+            self.assertEqual(("HS256",), cfg.algorithms)
+            self.assertEqual("https://phase4a-test.supabase.co/auth/v1", cfg.issuer)
+            self.assertEqual("authenticated", cfg.audience)
+            self.assertTrue(cfg.is_configured)
+
+        with patch.dict("os.environ", {"SUPABASE_URL": "https://phase4a-test.supabase.co"}, clear=True):
+            cfg_no_secret = load_auth_config()
+            self.assertEqual(("HS256",), cfg_no_secret.algorithms)
+            self.assertFalse(cfg_no_secret.is_configured)
+
+    def test_hs256_token_verification_and_security_checks(self):
+        secret = "unit-test-hs256-secret-0123456789abcdef"
+        hs256_config = AuthConfig(
+            issuer="https://phase4a-test.supabase.co/auth/v1",
+            audience="authenticated",
+            algorithms=("HS256",),
+            jwt_secret=secret,
+        )
+        self.assertTrue(hs256_config.is_configured)
+        hs256_verifier = JWTVerifier(config=hs256_config)
+
+        now = datetime.now(timezone.utc)
+        base_claims = {
+            "sub": "hs256-user",
+            "iss": hs256_config.issuer,
+            "aud": hs256_config.audience,
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(minutes=5)).timestamp()),
+            "role": "authenticated",
+        }
+        valid_token = jwt.encode(base_claims, secret, algorithm="HS256")
+        user = hs256_verifier.verify_token(valid_token)
+        self.assertEqual("hs256-user", user.user_id)
+
+        # Reject wrong secret
+        wrong_secret_token = jwt.encode(base_claims, "wrong-secret-0123456789abcdef", algorithm="HS256")
+        with self.assertRaises(AuthenticationError):
+            hs256_verifier.verify_token(wrong_secret_token)
+
+        # Reject expired token
+        expired_token = jwt.encode(
+            {**base_claims, "exp": int((now - timedelta(minutes=1)).timestamp())},
+            secret,
+            algorithm="HS256",
+        )
+        with self.assertRaises(AuthenticationError):
+            hs256_verifier.verify_token(expired_token)
+
+        # Reject wrong issuer
+        wrong_issuer_token = jwt.encode(
+            {**base_claims, "iss": "https://wrong.example/auth/v1"},
+            secret,
+            algorithm="HS256",
+        )
+        with self.assertRaises(AuthenticationError):
+            hs256_verifier.verify_token(wrong_issuer_token)
+
+        # Reject wrong audience
+        wrong_aud_token = jwt.encode(
+            {**base_claims, "aud": "wrong-audience"},
+            secret,
+            algorithm="HS256",
+        )
+        with self.assertRaises(AuthenticationError):
+            hs256_verifier.verify_token(wrong_aud_token)
+
+        # Reject RS256 token when only HS256 is allowed
+        with self.assertRaises(AuthenticationError):
+            hs256_verifier.verify_token(self.token("hs256-user"))
 
 
 if __name__ == "__main__":

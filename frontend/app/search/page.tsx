@@ -1,128 +1,113 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import { Search, Loader2 } from 'lucide-react';
-import { Input } from '@/components/ui/input';
+import { ArrowRight, Search } from 'lucide-react';
+import { AppShell } from '@/components/layout/AppShell';
+import { SiteHeader } from '@/components/layout/SiteHeader';
+import { SiteFooter } from '@/components/layout/SiteFooter';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { useAuth } from '@/lib/auth/auth-context';
+
+const SUGGESTED_QUERIES = [
+  'Software Engineer',
+  'Frontend Engineer',
+  'Backend Python Developer',
+  'Data Analyst',
+  'Machine Learning Engineer',
+  'Product Manager',
+];
 
 export default function SearchPage() {
-  const [mounted, setMounted] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
   const router = useRouter();
+  const { user } = useAuth();
+  const [query, setQuery] = React.useState('');
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  if (!mounted) {
-    return null; // or a loading spinner
+  function navigateToResults(term: string) {
+    const cleaned = term.trim();
+    if (!cleaned) return;
+    router.push(`/job-recommendation?query=${encodeURIComponent(cleaned)}`);
   }
 
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (searchQuery.trim()) {
-      setIsLoading(true);
-      // Store search query in localStorage for the job recommendation page
-      localStorage.setItem('jobSearchQuery', searchQuery);
-      
-      // Redirect to job recommendation page
-      setTimeout(() => {
-        router.push('/job-recommendation');
-      }, 500);
-    }
-  };
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    navigateToResults(query);
+  }
 
-  return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-gray-900 dark:to-gray-800">
-      <div className="w-full max-w-2xl">
-        <div className="glass-card p-8 rounded-2xl shadow-xl backdrop-blur-lg bg-white/70 dark:bg-gray-800/70 border border-white/20 dark:border-gray-700/50">
-          <h1 className="text-3xl font-bold text-center mb-8 text-gray-800 dark:text-white">
-            Find Your Career Path
-          </h1>
-          
-          <form onSubmit={handleSearch} className="space-y-6">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-5 w-5 text-gray-400" />
-              <Input
-                type="text"
-                placeholder="Search for jobs, skills, or companies..."
-                className="pl-10 py-6 text-lg border-2 border-gray-200 dark:border-gray-600 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:bg-gray-700/50 dark:text-white"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
-            
-            <Button 
-              type="submit" 
-              className="w-full py-6 text-lg bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-lg transition-all duration-200 transform hover:scale-[1.02]"
-              disabled={isLoading || !searchQuery.trim()}
+  const content = (
+    <div className="mx-auto max-w-2xl py-8 sm:py-16">
+      <div className="space-y-3 text-center">
+        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary">
+          Role Discovery
+        </p>
+        <h1 className="text-balance font-display text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
+          Search open roles by title or skill
+        </h1>
+        <p className="mx-auto max-w-lg text-sm leading-relaxed text-muted-foreground">
+          Enter a target role, technology stack, or domain to jump directly into curated job
+          recommendations.
+        </p>
+      </div>
+
+      <form
+        onSubmit={handleSubmit}
+        className="mt-8 flex flex-col gap-3 rounded-2xl border border-border bg-card p-3 sm:flex-row sm:items-center"
+      >
+        <div className="relative flex-1">
+          <Search
+            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <Input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="e.g. Full Stack Engineer, FastAPI, Data Analyst..."
+            aria-label="Search roles"
+            className="h-11 border-0 bg-transparent pl-10 shadow-none focus-visible:ring-0"
+            autoFocus
+          />
+        </div>
+        <Button type="submit" size="lg" disabled={!query.trim()} className="sm:shrink-0">
+          Search roles
+          <ArrowRight className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      </form>
+
+      <div className="mt-8 space-y-3 text-center">
+        <p className="text-xs font-medium text-muted-foreground">Quick role shortcuts</p>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {SUGGESTED_QUERIES.map((suggestion) => (
+            <button
+              key={suggestion}
+              type="button"
+              onClick={() => navigateToResults(suggestion)}
+              className="rounded-lg border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {isLoading ? (
-                <>
-                  <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                  Searching...
-                </>
-              ) : (
-                <>
-                  <Search className="mr-2 h-5 w-5" />
-                  Search
-                </>
-              )}
-            </Button>
-          </form>
-          
-          <div className="mt-8 text-center">
-            <p className="text-gray-600 dark:text-gray-300 text-sm">
-              Try searching for: &quot;software engineer&quot;, &quot;remote jobs&quot;, or &quot;marketing manager&quot;
-            </p>
-          </div>
+              {suggestion}
+            </button>
+          ))}
         </div>
       </div>
-      
-      <style jsx global>{`
-        .glass-card {
-          backdrop-filter: blur(16px) saturate(180%);
-          -webkit-backdrop-filter: blur(16px) saturate(180%);
-        }
-        
-        /* Smooth transitions for dark mode */
-        html {
-          scroll-behavior: smooth;
-        }
-        
-        /* Custom scrollbar */
-        ::-webkit-scrollbar {
-          width: 8px;
-        }
-        
-        ::-webkit-scrollbar-track {
-          background: #f1f1f1;
-        }
-        
-        ::-webkit-scrollbar-thumb {
-          background: #888;
-          border-radius: 4px;
-        }
-        
-        ::-webkit-scrollbar-thumb:hover {
-          background: #555;
-        }
-        
-        /* Dark mode scrollbar */
-        .dark ::-webkit-scrollbar-track {
-          background: #1f2937;
-        }
-        
-        .dark ::-webkit-scrollbar-thumb {
-          background: #4b5563;
-        }
-        
-        .dark ::-webkit-scrollbar-thumb:hover {
-          background: #6b7280;
-        }
-      `}</style>
+    </div>
+  );
+
+  if (user) {
+    return (
+      <AppShell title="Search Roles" subtitle="Find matching openings by title, skill, or domain.">
+        {content}
+      </AppShell>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
+      <SiteHeader />
+      <main id="main-content" className="mx-auto w-full max-w-5xl flex-1 px-4 sm:px-6 lg:px-8">
+        {content}
+      </main>
+      <SiteFooter />
     </div>
   );
 }

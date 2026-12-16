@@ -1,0 +1,14 @@
+{
+  "name": "ai-career-advisor",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=aicareeradvisor-frontend",
+    "build": "npm run build --workspace=aicareeradvisor-frontend",
+    "start": "npm run start --workspace=aicareeradvisor-frontend",
+    "lint": "npm run lint --workspace=aicareeradvisor-frontend"
+  }
+}

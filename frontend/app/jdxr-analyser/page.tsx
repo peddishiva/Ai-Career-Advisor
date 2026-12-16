@@ -1,65 +1,44 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
-import { BookOpen } from 'lucide-react';
-
-import { Button } from '@/components/ui/button';
-import JdxrAnalyser from '@/components/jdxr-analyser';
+import { AppShell } from '@/components/layout/AppShell';
+import { SiteHeader } from '@/components/layout/SiteHeader';
+import { SiteFooter } from '@/components/layout/SiteFooter';
+import { JDxRAnalyser } from '@/components/jdxr-analyser';
 import { useAuth } from '@/lib/auth/auth-context';
 
-export default function JdxrAnalyserPage() {
-  const router = useRouter();
-  const { user, signOut } = useAuth();
+export default function JDxRAnalyserPage() {
+  const { user } = useAuth();
+
+  if (user) {
+    return (
+      <AppShell
+        title="JDxR Analyser"
+        subtitle="Compare any target job description directly against your resume to see deterministic skill overlap and gaps."
+      >
+        <JDxRAnalyser />
+      </AppShell>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-gray-50 to-white dark:from-gray-900 dark:to-gray-950">
-      <nav className="border-b border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-          <button
-            type="button"
-            className="flex items-center hover:opacity-80"
-            onClick={() => router.push('/')}
-            aria-label="Go to home"
-          >
-            <BookOpen className="h-8 w-8 text-blue-600 dark:text-blue-500" />
-            <span className="ml-2 text-xl font-semibold text-gray-900 dark:text-white">AI Career Advisor</span>
-          </button>
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" onClick={() => router.push('/analysis')}>
-              Analysis
-            </Button>
-            <Button variant="ghost" onClick={() => router.push('/job-recommendation')}>
-              Job Recommendations
-            </Button>
-            {user ? (
-              <>
-                <Button variant="ghost" onClick={() => router.push('/dashboard')}>
-                  Dashboard
-                </Button>
-                <Button variant="ghost" onClick={() => router.push('/profile')}>
-                  Profile
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={async () => {
-                    await signOut();
-                    router.push('/auth/login');
-                  }}
-                >
-                  Sign Out
-                </Button>
-              </>
-            ) : (
-              <Button variant="outline" onClick={() => router.push('/auth/login')}>
-                Sign In
-              </Button>
-            )}
-          </div>
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
+      <SiteHeader />
+      <main id="main-content" className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
+        <div className="mb-8 space-y-1.5 border-b border-border pb-6">
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary">
+            Job Description × Resume
+          </p>
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+            JDxR Analyser
+          </h1>
+          <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
+            Compare a target job description directly against your resume to evaluate required skill
+            coverage, missing keywords, and optional AI tailoring.
+          </p>
         </div>
-      </nav>
-      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-        <JdxrAnalyser />
+        <JDxRAnalyser />
       </main>
+      <SiteFooter />
     </div>
   );
 }

@@ -159,6 +159,8 @@ node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+bun.lock
+bun.lockb
 .next/
 
 # Next.js
@@ -211,6 +213,7 @@ DEPLOYMENT_INSTRUCTIONS.txt
 .env.python
 **/.env*
 !.env.example
+!**/.env.example
 
 # Backend uploads and analysis data
 backend/uploads/
@@ -222,3 +225,12 @@ backend/uploads/**/*
 **/*credentials*.json
 **/*-key.json
 **/*-keys.json
+
+# Browser QA artifacts, Next.js auto-generated agent files, local databases, and keystores
+.playwright-cli/
+AGENTS.md
+frontend/AGENTS.md
+*.db
+*.sqlite*
+*.jks
+*.keystore
