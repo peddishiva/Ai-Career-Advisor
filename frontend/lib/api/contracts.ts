@@ -703,3 +703,399 @@ export function normalizeJdxrAnalyzeResponse(payload: unknown): JobMatchAnalysis
     score_breakdown: Object.keys(breakdown).length > 0 ? breakdown : undefined,
   };
 }
+
+/**
+ * Phase 4D Job Application Intelligence & Tracking contracts
+ * matching backend/api/v1/applications.py and backend/services/application_service.py.
+ */
+
+export type ApplicationStatus =
+  | 'saved'
+  | 'applied'
+  | 'screening'
+  | 'interview'
+  | 'offer'
+  | 'accepted'
+  | 'rejected'
+  | 'withdrawn';
+
+export type ApplicationSortOption =
+  | 'updated_desc'
+  | 'created_desc'
+  | 'deadline_asc'
+  | 'match_desc'
+  | 'company_asc';
+
+export type JdxrTaskType =
+  | 'jdxr_match_explanation'
+  | 'jdxr_gap_explanation'
+  | 'jdxr_resume_improvement'
+  | 'jdxr_interview_guidance';
+
+export interface InterviewDetailRecord {
+  round: string;
+  scheduled_at?: string | null;
+  interviewer?: string | null;
+  format?: string | null;
+  notes?: string | null;
+  outcome?: string | null;
+}
+
+export interface JobApplicationAIInsight {
+  status: string;
+  task: JdxrTaskType;
+  resume_id?: string | null;
+  context_hash?: string | null;
+  updated_at?: string | null;
+  ai: Record<string, unknown>;
+}
+
+export interface JobApplicationSummary {
+  id: string;
+  resume_id: string | null;
+  company: string;
+  job_title: string;
+  location: string | null;
+  salary_range: string | null;
+  employment_type: string | null;
+  job_url: string | null;
+  source: string;
+  status: ApplicationStatus;
+  applied_at: string | null;
+  deadline_at: string | null;
+  match_score: number | null;
+  readiness: string | null;
+  matched_skills: string[] | null;
+  missing_skills: string[] | null;
+  last_matched_at: string | null;
+  has_job_description: boolean;
+  interviews_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JobApplicationDetail extends JobApplicationSummary {
+  job_description: string | null;
+  notes: string | null;
+  interview_details: InterviewDetailRecord[];
+  match_data: Record<string, unknown> | null;
+  ai_insights: Partial<Record<JdxrTaskType, JobApplicationAIInsight>> | null;
+}
+
+export interface JobApplicationListResponse {
+  items: JobApplicationSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface JobApplicationStats {
+  total: number;
+  active_pipeline: number;
+  by_status: Record<string, number>;
+  average_match_score: number | null;
+  upcoming_deadlines: number;
+  interviews: number;
+  offers: number;
+}
+
+export interface JobApplicationCreatePayload {
+  company: string;
+  job_title: string;
+  location?: string | null;
+  salary_range?: string | null;
+  employment_type?: string | null;
+  job_url?: string | null;
+  job_description?: string | null;
+  source?: string;
+  status?: ApplicationStatus;
+  resume_id?: string | null;
+  applied_at?: string | null;
+  deadline_at?: string | null;
+  notes?: string | null;
+  interview_details?: InterviewDetailRecord[];
+}
+
+export type JobApplicationUpdatePayload = Partial<JobApplicationCreatePayload>;
+
+export interface JobApplicationMatchResponse {
+  success: boolean;
+  message: string;
+  validation?: Record<string, unknown>;
+  application: JobApplicationDetail;
+}
+
+export interface JobApplicationAIResponse {
+  success: boolean;
+  request_id?: string;
+  flow_type?: string;
+  session_id?: string;
+  context_hash?: string;
+  ai_status: string;
+  deterministic_result?: Record<string, unknown> | null;
+  ai?: Record<string, unknown> | null;
+  error_code?: string | null;
+}
+
+export const APPLICATION_STATUS_ORDER: readonly ApplicationStatus[] = [
+  'saved',
+  'applied',
+  'screening',
+  'interview',
+  'offer',
+  'accepted',
+  'rejected',
+  'withdrawn',
+] as const;
+
+export const APPLICATION_PIPELINE_STEPS: readonly ApplicationStatus[] = [
+  'saved',
+  'applied',
+  'screening',
+  'interview',
+  'offer',
+  'accepted',
+] as const;
+
+export const APPLICATION_STATUS_META: Record<
+  ApplicationStatus,
+  { label: string; textClassName: string; dotClassName: string }
+> = {
+  saved: {
+    label: 'Saved',
+    textClassName: 'text-muted-foreground',
+    dotClassName: 'bg-muted-foreground/60',
+  },
+  applied: {
+    label: 'Applied',
+    textClassName: 'text-primary',
+    dotClassName: 'bg-primary',
+  },
+  screening: {
+    label: 'Screening',
+    textClassName: 'text-primary',
+    dotClassName: 'bg-primary',
+  },
+  interview: {
+    label: 'Interview',
+    textClassName: 'text-warning',
+    dotClassName: 'bg-warning',
+  },
+  offer: {
+    label: 'Offer',
+    textClassName: 'text-success',
+    dotClassName: 'bg-success',
+  },
+  accepted: {
+    label: 'Accepted',
+    textClassName: 'text-success',
+    dotClassName: 'bg-success',
+  },
+  rejected: {
+    label: 'Rejected',
+    textClassName: 'text-destructive',
+    dotClassName: 'bg-destructive',
+  },
+  withdrawn: {
+    label: 'Withdrawn',
+    textClassName: 'text-muted-foreground',
+    dotClassName: 'bg-muted-foreground/50',
+  },
+};
+
+export const ALLOWED_APPLICATION_TRANSITIONS: Record<
+  ApplicationStatus,
+  readonly ApplicationStatus[]
+> = {
+  saved: ['saved', 'applied', 'withdrawn'],
+  applied: ['applied', 'saved', 'screening', 'interview', 'rejected', 'withdrawn'],
+  screening: ['screening', 'applied', 'interview', 'offer', 'rejected', 'withdrawn'],
+  interview: ['interview', 'screening', 'offer', 'rejected', 'withdrawn'],
+  offer: ['offer', 'interview', 'accepted', 'rejected', 'withdrawn'],
+  accepted: ['accepted', 'withdrawn'],
+  rejected: ['rejected', 'saved', 'applied'],
+  withdrawn: ['withdrawn', 'saved', 'applied'],
+};
+
+export const APPLICATION_SORT_OPTIONS: ReadonlyArray<{
+  value: ApplicationSortOption;
+  label: string;
+}> = [
+  { value: 'updated_desc', label: 'Recently updated' },
+  { value: 'created_desc', label: 'Newest added' },
+  { value: 'deadline_asc', label: 'Deadline soonest' },
+  { value: 'match_desc', label: 'Highest match score' },
+  { value: 'company_asc', label: 'Company (A–Z)' },
+];
+
+export const JDXR_TASK_TABS: ReadonlyArray<{
+  task: JdxrTaskType;
+  label: string;
+  description: string;
+}> = [
+  {
+    task: 'jdxr_match_explanation',
+    label: 'Match Explanation',
+    description: 'Grounded explanation of how your resume aligns with this role.',
+  },
+  {
+    task: 'jdxr_gap_explanation',
+    label: 'Skill Gaps',
+    description: 'Prioritized gaps based strictly on deterministic comparison evidence.',
+  },
+  {
+    task: 'jdxr_resume_improvement',
+    label: 'Resume Improvements',
+    description: 'Targeted bullet and section suggestions for this specific job description.',
+  },
+  {
+    task: 'jdxr_interview_guidance',
+    label: 'Interview Guidance',
+    description: 'Likely talking points, technical topics, and gap preparation questions.',
+  },
+];
+
+export function getAllowedNextStatuses(
+  currentStatus: ApplicationStatus
+): readonly ApplicationStatus[] {
+  return ALLOWED_APPLICATION_TRANSITIONS[currentStatus] ?? [currentStatus];
+}
+
+export interface ListApplicationsQueryParams {
+  status?: ApplicationStatus | 'all' | '';
+  search?: string;
+  sort?: ApplicationSortOption;
+  limit?: number;
+  offset?: number;
+}
+
+export function buildApplicationsQueryString(
+  params: ListApplicationsQueryParams = {}
+): string {
+  const qs = new URLSearchParams();
+  if (params.status && params.status !== 'all') {
+    qs.set('status', params.status);
+  }
+  const trimmedSearch = (params.search || '').trim();
+  if (trimmedSearch) {
+    qs.set('search', trimmedSearch);
+  }
+  if (params.sort) {
+    qs.set('sort', params.sort);
+  }
+  if (typeof params.limit === 'number' && Number.isFinite(params.limit)) {
+    const clamped = Math.min(100, Math.max(1, Math.floor(params.limit)));
+    qs.set('limit', String(clamped));
+  }
+  if (typeof params.offset === 'number' && Number.isFinite(params.offset)) {
+    qs.set('offset', String(Math.max(0, Math.floor(params.offset))));
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : '';
+}
+
+export function formatApplicationDate(iso?: string | null): string {
+  if (!iso) return '—';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '—';
+  return parsed.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+export function toDateInputValue(iso?: string | null): string {
+  if (!iso) return '';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return parsed.toISOString().slice(0, 10);
+}
+
+export function toDatetimeLocalValue(iso?: string | null): string {
+  if (!iso) return '';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
+
+export function buildDuplicateKey(company: string, jobTitle: string): string {
+  return `${company.trim().toLowerCase()}::${jobTitle.trim().toLowerCase()}`;
+}
+
+export function findDuplicateApplication(
+  applications: ReadonlyArray<Pick<JobApplicationSummary, 'id' | 'company' | 'job_title'>>,
+  company: string,
+  jobTitle: string
+): Pick<JobApplicationSummary, 'id' | 'company' | 'job_title'> | null {
+  const key = buildDuplicateKey(company, jobTitle);
+  if (key === '::') return null;
+  return (
+    applications.find((app) => buildDuplicateKey(app.company, app.job_title) === key) ?? null
+  );
+}
+
+export function isDuplicateApplication(
+  applications: ReadonlyArray<Pick<JobApplicationSummary, 'id' | 'company' | 'job_title'>>,
+  company: string,
+  jobTitle: string
+): boolean {
+  return findDuplicateApplication(applications, company, jobTitle) !== null;
+}
+
+export function normalizeApplicationMatchData(
+  matchData: Record<string, unknown> | null | undefined,
+  fallbackJobTitle?: string
+): JobMatchAnalysis | null {
+  if (!matchData || typeof matchData !== 'object') return null;
+  const normalized = normalizeJdxrAnalyzeResponse({
+    match: matchData,
+    job: fallbackJobTitle ? { job_title: fallbackJobTitle } : undefined,
+  });
+  return normalized;
+}
+
+export function buildApplicationAiPayload(
+  task: JdxrTaskType,
+  resumeId?: string | null
+): { task: JdxrTaskType; resume_id?: string } {
+  const trimmed = (resumeId || '').trim();
+  if (trimmed) {
+    return { task, resume_id: trimmed };
+  }
+  return { task };
+}
+
+export function buildApplicationMatchPayload(
+  resumeId?: string | null
+): { resume_id?: string } {
+  const trimmed = (resumeId || '').trim();
+  return trimmed ? { resume_id: trimmed } : {};
+}
+
+export function resolveResumeLabel(
+  resumeId: string | null | undefined,
+  resumes: ReadonlyArray<ResumeSummaryRecord>
+): string {
+  if (!resumeId) return 'No resume linked';
+  const found = resumes.find((item) => item.id === resumeId);
+  if (found?.filename) return found.filename;
+  return `Resume ${resumeId.slice(0, 8)}…`;
+}
+
+export function isDeadlineSoon(iso?: string | null, days = 7): boolean {
+  if (!iso) return false;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return false;
+  const diffMs = parsed.getTime() - Date.now();
+  return diffMs >= -86_400_000 && diffMs <= days * 86_400_000;
+}
+
+export function isDeadlinePast(iso?: string | null): boolean {
+  if (!iso) return false;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return parsed.getTime() < Date.now() - 86_400_000;
+}
+

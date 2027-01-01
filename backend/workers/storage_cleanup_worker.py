@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps({"error": "Worker execution failed", "status": "failed"}))
         else:
-            print(f"Error: Worker execution failed: {exc}", file=sys.stderr)
+            print(f"Error: Worker execution failed ({type(exc).__name__}).", file=sys.stderr)
         return 1
 
     if args.json:

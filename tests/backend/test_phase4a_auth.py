@@ -161,19 +161,36 @@ class TestPhase4AAuth(unittest.TestCase):
         with self.assertRaises(OwnershipError):
             ensure_user_scope(user, "user-two")
 
-    def test_load_auth_config_defaults_to_hs256_and_requires_secret(self):
+    def test_load_auth_config_defaults_to_es256_jwks_and_fails_closed(self):
         env = {
             "SUPABASE_URL": "https://phase4a-test.supabase.co",
-            "SUPABASE_JWT_SECRET": "unit-test-hs256-secret-0123456789abcdef",
         }
         with patch.dict("os.environ", env, clear=True):
             cfg = load_auth_config()
-            self.assertEqual(("HS256",), cfg.algorithms)
+            self.assertEqual(("ES256",), cfg.algorithms)
             self.assertEqual("https://phase4a-test.supabase.co/auth/v1", cfg.issuer)
+            self.assertEqual(
+                "https://phase4a-test.supabase.co/auth/v1/.well-known/jwks.json",
+                cfg.jwks_url,
+            )
             self.assertEqual("authenticated", cfg.audience)
             self.assertTrue(cfg.is_configured)
 
-        with patch.dict("os.environ", {"SUPABASE_URL": "https://phase4a-test.supabase.co"}, clear=True):
+        # Invalid/downgrade algorithm values must fail closed to ES256, never HS256.
+        with patch.dict(
+            "os.environ",
+            {"SUPABASE_URL": "https://phase4a-test.supabase.co", "SUPABASE_JWT_ALGORITHMS": "none,invalid"},
+            clear=True,
+        ):
+            cfg_bad = load_auth_config()
+            self.assertEqual(("ES256",), cfg_bad.algorithms)
+
+        # Explicit legacy HS256 opt-in still requires SUPABASE_JWT_SECRET.
+        with patch.dict(
+            "os.environ",
+            {"SUPABASE_URL": "https://phase4a-test.supabase.co", "SUPABASE_JWT_ALGORITHMS": "HS256"},
+            clear=True,
+        ):
             cfg_no_secret = load_auth_config()
             self.assertEqual(("HS256",), cfg_no_secret.algorithms)
             self.assertFalse(cfg_no_secret.is_configured)

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pathlib import Path
 import uuid
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 
 from services.parser_service import ResumeParser
 from services.analysis_service import AnalysisService
@@ -55,7 +55,7 @@ async def upload_resume(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="No file provided")
     
     file_ext = Path(display_filename).suffix.lower()
-    if file_ext not in ['.pdf', '.docx', '.doc']:
+    if file_ext not in ['.pdf', '.docx']:
         raise HTTPException(
             status_code=400,
             detail="Invalid file type. Only PDF and DOCX files are supported."
@@ -103,7 +103,7 @@ async def upload_resume(file: UploadFile = File(...)):
         analysis['metadata'] = {
             'file_id': file_id,
             'filename': display_filename,
-            'upload_time': datetime.now().isoformat(),
+            'upload_time': datetime.now(timezone.utc).isoformat(),
             'file_type': file_ext
         }
 

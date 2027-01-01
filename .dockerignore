@@ -1,0 +1,36 @@
+# Repo-root dockerignore for `docker build -f backend/Dockerfile .`
+# Prevents local secrets, databases, caches, and frontend artifacts from entering image context.
+.env
+.env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.so
+uploads/
+backend/uploads/
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+node_modules/
+frontend/node_modules/
+frontend/.next/
+.next/
+.git/
+.gitignore

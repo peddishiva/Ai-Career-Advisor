@@ -108,7 +108,6 @@ export function JDxRAnalyser() {
     accept: {
       'application/pdf': ['.pdf'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
-      'application/msword': ['.doc'],
     },
     maxFiles: 1,
     maxSize: MAX_FILE_SIZE,
@@ -124,7 +123,6 @@ export function JDxRAnalyser() {
     accept: {
       'application/pdf': ['.pdf'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
-      'application/msword': ['.doc'],
     },
     maxFiles: 1,
     maxSize: MAX_FILE_SIZE,
@@ -139,7 +137,7 @@ export function JDxRAnalyser() {
       return;
     }
     if (jdMode === 'file' && !jdFile) {
-      setError('Please select a job description file (PDF, DOCX, or DOC).');
+      setError('Please select a job description file (PDF or DOCX).');
       return;
     }
 
@@ -365,7 +363,7 @@ export function JDxRAnalyser() {
             <div className="space-y-1">
               <CardTitle>Step 1 · Provide Target Job Description</CardTitle>
               <CardDescription>
-                Paste the role requirements directly or upload a PDF, DOCX, or DOC posting.
+                Paste the role requirements directly or upload a PDF or DOCX posting.
               </CardDescription>
             </div>
 
@@ -450,7 +448,7 @@ export function JDxRAnalyser() {
                     <p className="text-sm font-medium text-foreground">
                       Drop a job description file here, or click to select
                     </p>
-                    <p className="text-xs text-muted-foreground">PDF, DOCX, or DOC up to 5 MB</p>
+                    <p className="text-xs text-muted-foreground">PDF or DOCX up to 5 MB</p>
                   </div>
                 )}
               </div>

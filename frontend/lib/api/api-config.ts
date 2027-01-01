@@ -92,6 +92,15 @@ export function extractApiErrorMessage(payload: unknown, fallback: string): stri
     if (typeof record.detail === 'string' && record.detail.trim()) {
       return record.detail.trim();
     }
+    if (Array.isArray(record.detail) && record.detail.length > 0) {
+      const first = record.detail[0];
+      if (first && typeof first === 'object' && typeof (first as Record<string, unknown>).msg === 'string') {
+        const cleaned = ((first as Record<string, unknown>).msg as string)
+          .replace(/^Value error,\s*/i, '')
+          .trim();
+        if (cleaned) return cleaned;
+      }
+    }
   }
   return fallback;
 }

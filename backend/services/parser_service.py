@@ -9,7 +9,39 @@ from typing import Dict, List, Optional, Any
 import pdfplumber
 from docx import Document
 
+from services.file_upload_service import InvalidUploadContentError
 from utils.normalization import extract_matched_skills, normalize_resume_section_heading
+
+
+MAX_PDF_PAGES = 50
+MAX_PILLOW_IMAGE_PIXELS = 25_000_000
+_PILLOW_MITIGATED = False
+
+
+def _disabled_image_math(*_args: Any, **_kwargs: Any) -> None:
+    raise RuntimeError("PIL.ImageMath is disabled to mitigate CVE-2026-137940.")
+
+
+def apply_pillow_security_mitigations() -> None:
+    """Apply process-wide Pillow mitigations for CVE-2026-137940 and image bombs.
+
+    pdfplumber imports PIL.Image transitively (latest PyPI release 13.0.0 has no
+    upstream patch for CVE-2026-137940 yet). This app only extracts text from
+    PDF/DOCX files and never calls ImageMath or page rasterization, so we cap
+    MAX_IMAGE_PIXELS and disable ImageMath.lambda_eval / ImageMath.unsafe_eval.
+    """
+    global _PILLOW_MITIGATED
+    from PIL import Image, ImageMath
+
+    if Image.MAX_IMAGE_PIXELS is None or Image.MAX_IMAGE_PIXELS > MAX_PILLOW_IMAGE_PIXELS:
+        Image.MAX_IMAGE_PIXELS = MAX_PILLOW_IMAGE_PIXELS
+    if not _PILLOW_MITIGATED:
+        ImageMath.lambda_eval = _disabled_image_math  # type: ignore[assignment]
+        ImageMath.unsafe_eval = _disabled_image_math  # type: ignore[assignment]
+        _PILLOW_MITIGATED = True
+
+
+apply_pillow_security_mitigations()
 
 
 class ResumeParser:
@@ -58,9 +90,14 @@ class ResumeParser:
         return parsed_data
     
     def _extract_pdf_text(self, file_path: Path) -> str:
-        """Extract clean text from PDF file."""
+        """Extract clean text from PDF file without rasterizing embedded images."""
+        apply_pillow_security_mitigations()
         text = ""
         with pdfplumber.open(file_path) as pdf:
+            if len(pdf.pages) > MAX_PDF_PAGES:
+                raise InvalidUploadContentError(
+                    f"PDF exceeds maximum supported page count ({MAX_PDF_PAGES})."
+                )
             for page in pdf.pages:
                 page_text = page.extract_text()
                 if page_text:

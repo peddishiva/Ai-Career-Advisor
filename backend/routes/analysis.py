@@ -24,7 +24,9 @@ ANALYSIS_DIR = Path("uploads/analysis")
 from routes.upload import latest_analysis
 
 
-FILE_ID_PATTERN = re.compile(r"^[a-fA-F0-9-]{36}$")
+FILE_ID_PATTERN = re.compile(
+    r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
+)
 ai_enrichment_service = AIEnrichmentService()
 ai_request_guard = AIRequestGuard(AI_REQUEST_COOLDOWN_SECONDS)
 

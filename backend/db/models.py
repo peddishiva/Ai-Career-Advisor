@@ -5,12 +5,15 @@ import uuid
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
+    ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
     JSON,
     String,
+    Text,
     UniqueConstraint,
     text,
 )
@@ -166,4 +169,101 @@ class StorageCleanupJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, onupdate=_utc_now, nullable=False
+    )
+
+
+JOB_APPLICATION_STATUSES = (
+    "saved",
+    "applied",
+    "screening",
+    "interview",
+    "offer",
+    "accepted",
+    "rejected",
+    "withdrawn",
+)
+
+
+class JobApplication(Base):
+    """User-owned saved job opportunity and application tracking record."""
+
+    __tablename__ = "job_applications"
+
+    id: Mapped[str] = mapped_column(
+        String(36).with_variant(UUID(as_uuid=False), "postgresql"),
+        primary_key=True,
+        default=_generate_uuid,
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(255).with_variant(UUID(as_uuid=False), "postgresql"),
+        nullable=False,
+        index=True,
+    )
+    # Nullable FK with ON DELETE SET NULL keeps user_id NOT NULL on both SQLite and PostgreSQL.
+    # Cross-user resume ownership is strictly enforced at the repository/service layer.
+    resume_id: Mapped[str | None] = mapped_column(
+        String(36).with_variant(UUID(as_uuid=False), "postgresql"),
+        ForeignKey("resumes.id", ondelete="SET NULL", name="fk_job_applications_resume_id"),
+        nullable=True,
+        index=True,
+    )
+    company: Mapped[str] = mapped_column(String(200), nullable=False)
+    job_title: Mapped[str] = mapped_column(String(200), nullable=False)
+    location: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    salary_range: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    employment_type: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    job_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    job_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(String(80), default="manual", nullable=False)
+
+    status: Mapped[str] = mapped_column(String(30), default="saved", nullable=False)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    interview_details: Mapped[list] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        default=list,
+        nullable=False,
+    )
+
+    # Deterministic match results (kept strictly separate from AI enrichment)
+    match_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    readiness: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    matched_skills: Mapped[list | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+    missing_skills: Mapped[list | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+    match_data: Mapped[dict | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+    last_matched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Grounded optional AI insights keyed by JDXR task name
+    ai_insights: Mapped[dict | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now, nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('saved', 'applied', 'screening', 'interview', 'offer', 'accepted', 'rejected', 'withdrawn')",
+            name="ck_job_applications_status",
+        ),
+        CheckConstraint(
+            "match_score IS NULL OR (match_score >= 0 AND match_score <= 100)",
+            name="ck_job_applications_match_score_range",
+        ),
+        Index("ix_job_applications_user_status", "user_id", "status"),
+        Index("ix_job_applications_user_deadline", "user_id", "deadline_at"),
+        Index("ix_job_applications_user_updated", "user_id", "updated_at"),
     )

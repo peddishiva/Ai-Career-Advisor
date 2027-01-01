@@ -73,9 +73,7 @@ def extract_matched_skills(text: str) -> Dict[str, int]:
         return {}
     
     text_lower = f" {text.lower()} "
-    # Replace common punctuation with spaces except those in skill names like c++, c#, .net, node.js, ci/cd
-    clean_text = re.sub(r'[,;:|/\\()\[\]{}!?]', ' ', text_lower)
-    
+
     found_skills: Dict[str, int] = {}
     
     for canonical, aliases in SKILL_ALIASES.items():

@@ -76,16 +76,22 @@ def test_gemini_api() -> bool:
         return True
     
     try:
-        url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-001:generateContent"
-        headers = {'Content-Type': 'application/json'}
+        backend_path = str(REPO_ROOT / "backend")
+        if backend_path not in sys.path:
+            sys.path.insert(0, backend_path)
+        from config.ai_config import build_provider_endpoint_url, load_ai_config
+
+        config = load_ai_config()
+        url = build_provider_endpoint_url(config)
+        headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
         payload = {
             "contents": [{"parts": [{"text": "Respond with: ok"}]}],
             "generationConfig": {"maxOutputTokens": 20}
         }
         
-        response = requests.post(f"{url}?key={api_key}", headers=headers, json=payload, timeout=8)
+        response = requests.post(url, headers=headers, json=payload, timeout=8)
         if response.status_code == 200:
-            print_status("✓ Gemini API is accessible and authenticated", "SUCCESS")
+            print_status(f"✓ Gemini API is accessible and authenticated (model={config.model_name})", "SUCCESS")
             return True
         else:
             print_status(f"⚠ Gemini API response status: {response.status_code}", "WARNING")

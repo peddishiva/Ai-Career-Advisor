@@ -2,21 +2,30 @@
 
 import json
 import os
+import time
 from typing import Any, Mapping, Optional
 
+from anyio import to_thread
 import requests
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
-from config.ai_config import load_ai_config
+from config.ai_config import (
+    AI_REQUEST_COOLDOWN_SECONDS,
+    MAX_OUTPUT_CHARS,
+    build_provider_endpoint_url,
+    load_ai_config,
+)
+from services.ai_request_guard import AIRequestGuard
 
 
 router = APIRouter()
+ai_request_guard = AIRequestGuard(AI_REQUEST_COOLDOWN_SECONDS)
 
-GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-001:generateContent"
 MAX_RECOMMENDATIONS = 8
 MAX_PROMPT_FIELD_CHARS = 400
 MAX_OUTPUT_FIELD_CHARS = 600
+MAX_RETRY_BACKOFF_SECONDS = 2.0
 
 
 class JobRecommendationError(RuntimeError):
@@ -25,6 +34,7 @@ class JobRecommendationError(RuntimeError):
 
 @router.get("/jobs/recommendations")
 async def get_job_recommendations(
+    request: Request = None,
     query: Optional[str] = Query(None, max_length=MAX_PROMPT_FIELD_CHARS),
     skills: Optional[str] = Query(None, max_length=MAX_PROMPT_FIELD_CHARS),
     location: Optional[str] = Query(None, max_length=120),
@@ -39,6 +49,22 @@ async def get_job_recommendations(
                 "success": False,
                 "error": "ai_unavailable",
                 "message": "Job recommendations are temporarily unavailable."
+            },
+        )
+
+    client_scope = (
+        request.client.host
+        if request is not None and request.client is not None and request.client.host
+        else "anonymous"
+    )
+    criteria_key = f"{_clean_text(query, 80).lower()}|{_clean_text(location, 40).lower()}"
+    if not ai_request_guard.allow("job_recommendations", client_scope, "jobs", criteria_key):
+        return JSONResponse(
+            status_code=429,
+            content={
+                "success": False,
+                "error": "ai_request_cooldown",
+                "message": "Please wait before requesting job recommendations again.",
             },
         )
 
@@ -79,9 +105,8 @@ Return ONLY a JSON array with at most 8 fictional recommendations. Each object m
 """
 
 
-async def call_gemini_for_jobs(prompt: str, config=None) -> list:
-    """Call Gemini with a fixed provider endpoint and bounded output."""
-    config = config or load_ai_config()
+def _call_gemini_for_jobs_sync(prompt: str, config) -> list:
+    """Execute bounded Gemini HTTP request off the async event loop."""
     api_key = os.getenv(config.api_key_env_var, "").strip()
     if not api_key:
         raise JobRecommendationError("provider credentials are unavailable")
@@ -94,31 +119,72 @@ async def call_gemini_for_jobs(prompt: str, config=None) -> list:
             "responseMimeType": "application/json",
         },
     }
-    try:
-        response = requests.post(
-            GEMINI_API_URL,
-            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-            json=payload,
-            timeout=min(config.timeout_seconds, 15.0),
-        )
+    endpoint_url = build_provider_endpoint_url(config)
+    headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
+    timeout = min(config.timeout_seconds, 15.0)
+    retries = max(0, min(int(config.retry_limit), 2))
+
+    for attempt in range(retries + 1):
+        try:
+            response = requests.post(
+                endpoint_url,
+                headers=headers,
+                json=payload,
+                timeout=timeout,
+            )
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            if attempt < retries:
+                time.sleep(min(0.5 * (2 ** attempt), MAX_RETRY_BACKOFF_SECONDS))
+                continue
+            raise JobRecommendationError("provider response could not be safely processed") from exc
+        except requests.RequestException as exc:
+            raise JobRecommendationError("provider response could not be safely processed") from exc
+
+        if response.status_code == 429 or response.status_code >= 500:
+            if attempt < retries:
+                delay = min(0.5 * (2 ** attempt), MAX_RETRY_BACKOFF_SECONDS)
+                retry_after = response.headers.get("Retry-After") if hasattr(response, "headers") and response.headers else None
+                if retry_after:
+                    try:
+                        delay = min(max(float(retry_after), 0.0), MAX_RETRY_BACKOFF_SECONDS)
+                    except ValueError:
+                        pass
+                time.sleep(delay)
+                continue
+            raise JobRecommendationError("provider rejected the request")
         if response.status_code < 200 or response.status_code >= 300:
             raise JobRecommendationError("provider rejected the request")
-        data = response.json()
-        candidates = data.get("candidates") or []
-        parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
-        generated_text = next((part.get("text") for part in parts if isinstance(part, dict) and part.get("text")), "")
-        if not generated_text:
-            raise JobRecommendationError("provider returned no recommendations")
-        return parse_gemini_response(generated_text)
-    except JobRecommendationError:
-        raise
-    except (requests.RequestException, ValueError, TypeError, KeyError, IndexError) as exc:
-        raise JobRecommendationError("provider response could not be safely processed") from exc
+
+        try:
+            data = response.json()
+            candidates = data.get("candidates") or []
+            parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+            generated_text = next(
+                (part.get("text") for part in parts if isinstance(part, dict) and part.get("text")),
+                "",
+            )
+            if not generated_text:
+                raise JobRecommendationError("provider returned no recommendations")
+            return parse_gemini_response(generated_text)
+        except JobRecommendationError:
+            raise
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            raise JobRecommendationError("provider response could not be safely processed") from exc
+
+    raise JobRecommendationError("provider rejected the request")
+
+
+async def call_gemini_for_jobs(prompt: str, config=None) -> list:
+    """Call Gemini with a fixed provider endpoint and bounded output without blocking the event loop."""
+    active_config = config or load_ai_config()
+    return await to_thread.run_sync(_call_gemini_for_jobs_sync, prompt, active_config)
 
 
 def parse_gemini_response(response_text: str) -> list:
     """Parse and bound recommendation objects before returning them to the UI."""
     cleaned_text = str(response_text or "").strip()
+    if len(cleaned_text) > MAX_OUTPUT_CHARS:
+        raise JobRecommendationError("provider response exceeded output size limit")
     if cleaned_text.startswith("```"):
         lines = cleaned_text.splitlines()
         cleaned_text = "\n".join(lines[1:-1] if lines and lines[-1].strip() == "```" else lines[1:])

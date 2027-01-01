@@ -37,7 +37,9 @@ class AIEnrichmentError(Exception):
 class AIEnrichmentService:
     """Build bounded AI inputs without changing deterministic analysis."""
 
-    FILE_ID_PATTERN = re.compile(r"^[a-fA-F0-9-]{36}$")
+    FILE_ID_PATTERN = re.compile(
+        r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
+    )
 
     def __init__(
         self,

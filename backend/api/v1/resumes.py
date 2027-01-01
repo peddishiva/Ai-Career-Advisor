@@ -103,6 +103,12 @@ class ResumeDetailResponse(BaseModel):
     analysis: dict | None = None
 
 
+_CANONICAL_CONTENT_TYPES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def upload_resume(
     file: UploadFile = File(...),
@@ -116,7 +122,7 @@ async def upload_resume(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file provided")
 
     file_ext = Path(display_filename).suffix.lower()
-    if file_ext not in [".pdf", ".docx", ".doc"]:
+    if file_ext not in _CANONICAL_CONTENT_TYPES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid file type. Only PDF and DOCX files are supported.",
@@ -179,13 +185,14 @@ async def upload_resume(
 
         object_name = f"resumes/{resume_id}{file_ext}"
 
-        # 1. Upload to private object storage
+        # 1. Upload to private object storage using canonical MIME type for validated extension
+        canonical_content_type = _CANONICAL_CONTENT_TYPES[file_ext]
         try:
             storage_meta = storage_service.upload(
                 owner_id=current_user.user_id,
                 object_name=object_name,
                 content=content_bytes,
-                content_type=file.content_type or "application/octet-stream",
+                content_type=canonical_content_type,
             )
         except StorageError as exc:
             raise HTTPException(
@@ -220,8 +227,12 @@ async def upload_resume(
             db.rollback()
             try:
                 storage_service.delete(current_user.user_id, object_name)
-            except Exception:
-                pass
+            except Exception as cleanup_exc:
+                logger.warning(
+                    "Compensating storage delete failed for resume_id=%s (%s)",
+                    resume_id,
+                    type(cleanup_exc).__name__,
+                )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Database persistence failed. Uploaded object has been cleaned up.",
@@ -366,7 +377,7 @@ def delete_resume(
         raise
     except Exception as exc:
         db.rollback()
-        logger.exception("Database deletion failed for resume_id=%s", resume_id)
+        logger.error("Database deletion failed for resume_id=%s (%s)", resume_id, type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Database deletion failed. Please try again.",

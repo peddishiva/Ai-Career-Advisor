@@ -1,0 +1,51 @@
+# Render Blueprint — AI Career Advisor Backend (Zero-Cost Staging Only)
+# Strictly locked to `plan: free` (no credit card required, hard-capped, ₹0/month).
+# Note: Free web services spin down after 15 minutes of inactivity (~30-60s cold start).
+# Do NOT add a Render Free Postgres database here (expires after 30 days); use Supabase Free.
+services:
+  - type: web
+    name: ai-career-advisor-backend-staging
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerContext: .
+    dockerfilePath: backend/Dockerfile
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: APP_ENV
+        value: staging
+      - key: PORT
+        value: "5000"
+      - key: DATABASE_ECHO
+        value: "false"
+      - key: ALLOW_PRIVATE_NETWORK_CORS
+        value: "false"
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_JWT_AUDIENCE
+        value: authenticated
+      - key: SUPABASE_JWT_ALGORITHMS
+        value: ES256
+      - key: STORAGE_PROVIDER
+        value: supabase
+      - key: SUPABASE_STORAGE_BUCKET
+        value: career-private
+      - key: STORAGE_MAX_OBJECT_BYTES
+        value: "5242880"
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: AI_ENABLED
+        value: "true"
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_MODEL
+        value: gemini-3.8-flash
+      - key: AI_API_KEY_ENV_VAR
+        value: GEMINI_API_KEY
+      - key: GEMINI_API_KEY
+        sync: false
