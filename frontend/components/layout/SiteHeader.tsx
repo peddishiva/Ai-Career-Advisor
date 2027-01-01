@@ -80,6 +80,9 @@ export function SiteHeader() {
           {!loading && user ? (
             <div className="hidden items-center gap-2 sm:flex">
               <Button asChild variant="ghost" size="sm">
+                <Link href="/applications">Applications</Link>
+              </Button>
+              <Button asChild variant="ghost" size="sm">
                 <Link href="/dashboard">Dashboard</Link>
               </Button>
               <AccountMenu />
@@ -141,6 +144,9 @@ export function SiteHeader() {
           <div className="mt-4 border-t border-border pt-4">
             {!loading && user ? (
               <div className="flex flex-col gap-2">
+                <Button asChild variant="outline" className="w-full justify-center">
+                  <Link href="/applications">Applications</Link>
+                </Button>
                 <Button asChild variant="outline" className="w-full justify-center">
                   <Link href="/dashboard">Open Dashboard</Link>
                 </Button>

@@ -3,10 +3,17 @@ import re
 from typing import Any
 import uuid
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from .models import Profile, Resume, ResumeAnalysis, StorageCleanupJob
+from .models import (
+    JOB_APPLICATION_STATUSES,
+    JobApplication,
+    Profile,
+    Resume,
+    ResumeAnalysis,
+    StorageCleanupJob,
+)
 
 
 def _utc_now() -> datetime:
@@ -25,8 +32,13 @@ def _sanitize_cleanup_error(error: str | None) -> str | None:
     msg = re.sub(r"(?i)(token|key|secret|password|sig|signature)\s*[:=]\s*[^\s\"',;&]+", r"\1=[REDACTED]", msg)
     # Redact JWTs
     msg = re.sub(r"ey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,})?", "[REDACTED_JWT]", msg)
-    # Redact database connection strings
-    msg = re.sub(r"(?:postgresql|postgres|mysql|sqlite)://[^ \t\n\r\"'>]+", "[REDACTED_DATABASE_URL]", msg)
+    # Redact database connection strings (including SQLAlchemy driver suffixes like +psycopg)
+    msg = re.sub(
+        r"\b(?:postgres(?:ql)?|mysql|mariadb|oracle|mssql|sqlite)(?:\+[a-z0-9_]+)?://[^ \t\n\r\"'>]+",
+        "[REDACTED_DATABASE_URL]",
+        msg,
+        flags=re.IGNORECASE,
+    )
     # Redact Bearer tokens
     msg = re.sub(r"(?i)Bearer\s+[A-Za-z0-9_.-]+", "Bearer [REDACTED_JWT]", msg)
     return msg[:500]
@@ -338,3 +350,204 @@ class ResumeRepository:
 
         session.commit()
         return {"processed": len(jobs), "succeeded": success_count, "failed": failure_count}
+
+
+def _escape_like(term: str) -> str:
+    """Escape SQL LIKE wildcards so user search strings match literally."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+class JobApplicationRepository:
+    """Repository operations for user-owned job applications."""
+
+    _ACTIVE_PIPELINE_STATUSES = ("applied", "screening", "interview", "offer")
+
+    def create(
+        self,
+        session: Session,
+        *,
+        user_id: str,
+        company: str,
+        job_title: str,
+        resume_id: str | None = None,
+        location: str | None = None,
+        salary_range: str | None = None,
+        employment_type: str | None = None,
+        job_url: str | None = None,
+        job_description: str | None = None,
+        source: str = "manual",
+        status: str = "saved",
+        applied_at: datetime | None = None,
+        deadline_at: datetime | None = None,
+        notes: str | None = None,
+        interview_details: list[dict[str, Any]] | None = None,
+    ) -> JobApplication:
+        now = _utc_now()
+        application = JobApplication(
+            id=str(uuid.uuid4()),
+            user_id=user_id,
+            resume_id=resume_id,
+            company=company,
+            job_title=job_title,
+            location=location,
+            salary_range=salary_range,
+            employment_type=employment_type,
+            job_url=job_url,
+            job_description=job_description,
+            source=source,
+            status=status,
+            applied_at=applied_at,
+            deadline_at=deadline_at,
+            notes=notes,
+            interview_details=interview_details if interview_details is not None else [],
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(application)
+        session.flush()
+        return application
+
+    def get_by_id(
+        self,
+        session: Session,
+        *,
+        application_id: str,
+        user_id: str,
+    ) -> JobApplication | None:
+        return session.scalar(
+            select(JobApplication).where(
+                JobApplication.id == application_id,
+                JobApplication.user_id == user_id,
+            )
+        )
+
+    def list_by_user(
+        self,
+        session: Session,
+        *,
+        user_id: str,
+        status: str | None = None,
+        search: str | None = None,
+        sort: str = "updated_desc",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[JobApplication], int]:
+        filters = [JobApplication.user_id == user_id]
+        if status:
+            filters.append(JobApplication.status == status)
+        if search and search.strip():
+            pattern = f"%{_escape_like(search.strip().lower())}%"
+            filters.append(
+                or_(
+                    func.lower(JobApplication.company).like(pattern, escape="\\"),
+                    func.lower(JobApplication.job_title).like(pattern, escape="\\"),
+                    func.lower(func.coalesce(JobApplication.location, "")).like(pattern, escape="\\"),
+                    func.lower(func.coalesce(JobApplication.notes, "")).like(pattern, escape="\\"),
+                )
+            )
+
+        total = int(
+            session.scalar(select(func.count(JobApplication.id)).where(*filters)) or 0
+        )
+
+        if sort == "created_desc":
+            order_by = (JobApplication.created_at.desc(), JobApplication.id.desc())
+        elif sort == "deadline_asc":
+            order_by = (
+                JobApplication.deadline_at.is_(None).asc(),
+                JobApplication.deadline_at.asc(),
+                JobApplication.updated_at.desc(),
+            )
+        elif sort == "match_desc":
+            order_by = (
+                JobApplication.match_score.is_(None).asc(),
+                JobApplication.match_score.desc(),
+                JobApplication.updated_at.desc(),
+            )
+        elif sort == "company_asc":
+            order_by = (func.lower(JobApplication.company).asc(), func.lower(JobApplication.job_title).asc())
+        else:
+            order_by = (JobApplication.updated_at.desc(), JobApplication.id.desc())
+
+        items = list(
+            session.scalars(
+                select(JobApplication)
+                .where(*filters)
+                .order_by(*order_by)
+                .limit(limit)
+                .offset(offset)
+            ).all()
+        )
+        return items, total
+
+    def update(
+        self,
+        session: Session,
+        *,
+        application: JobApplication,
+        updates: dict[str, Any],
+    ) -> JobApplication:
+        for field, value in updates.items():
+            setattr(application, field, value)
+        application.updated_at = _utc_now()
+        session.flush()
+        return application
+
+    def delete(
+        self,
+        session: Session,
+        *,
+        application_id: str,
+        user_id: str,
+    ) -> bool:
+        application = self.get_by_id(session, application_id=application_id, user_id=user_id)
+        if application is None:
+            return False
+        session.delete(application)
+        session.flush()
+        return True
+
+    def get_stats(self, session: Session, *, user_id: str) -> dict[str, Any]:
+        rows = session.execute(
+            select(JobApplication.status, func.count(JobApplication.id))
+            .where(JobApplication.user_id == user_id)
+            .group_by(JobApplication.status)
+        ).all()
+        by_status = {status_key: 0 for status_key in JOB_APPLICATION_STATUSES}
+        for status_key, count in rows:
+            if status_key in by_status:
+                by_status[status_key] = int(count)
+
+        total = sum(by_status.values())
+        active_pipeline = sum(by_status[s] for s in self._ACTIVE_PIPELINE_STATUSES)
+
+        avg_score_raw = session.scalar(
+            select(func.avg(JobApplication.match_score)).where(
+                JobApplication.user_id == user_id,
+                JobApplication.match_score.is_not(None),
+            )
+        )
+        average_match_score = round(float(avg_score_raw), 1) if avg_score_raw is not None else None
+
+        now = _utc_now()
+        upcoming_deadlines = int(
+            session.scalar(
+                select(func.count(JobApplication.id)).where(
+                    JobApplication.user_id == user_id,
+                    JobApplication.deadline_at.is_not(None),
+                    JobApplication.deadline_at >= now,
+                    JobApplication.status.notin_(("accepted", "rejected", "withdrawn")),
+                )
+            )
+            or 0
+        )
+
+        return {
+            "total": total,
+            "active_pipeline": active_pipeline,
+            "by_status": by_status,
+            "average_match_score": average_match_score,
+            "upcoming_deadlines": upcoming_deadlines,
+            "interviews": by_status["interview"],
+            "offers": by_status["offer"] + by_status["accepted"],
+        }

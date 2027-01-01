@@ -101,8 +101,7 @@ When you deploy `backend/` to a Python hosting provider:
    variables (see `.env.example` for the complete documented list):
    - `DATABASE_URL` (PostgreSQL connection string)
    - `SUPABASE_URL`
-   - `SUPABASE_JWT_ALGORITHMS=HS256` (default)
-   - `SUPABASE_JWT_SECRET` (backend-only secret)
+   - `SUPABASE_JWT_ALGORITHMS=ES256` (enforced default via JWKS; `SUPABASE_JWT_SECRET` not required)
    - `STORAGE_PROVIDER` and private storage settings
    - Optional AI guidance settings (`AI_ENABLED`, `GEMINI_API_KEY`, etc.)
 

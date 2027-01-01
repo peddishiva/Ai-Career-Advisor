@@ -1,13 +1,16 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   Bell,
   Bookmark,
   Briefcase,
+  ClipboardCheck,
   ExternalLink,
   MapPin,
+  Plus,
   Search,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
@@ -21,7 +24,15 @@ import { Input } from '@/components/ui/input';
 import { StatusBanner } from '@/components/ui/status-banner';
 import { useToast } from '@/components/ui/use-toast';
 import { useAuth } from '@/lib/auth/auth-context';
+import { ApiError, authenticatedApiRequest } from '@/lib/api/api-client';
 import { extractApiErrorMessage, resolveApiBaseUrl } from '@/lib/api/api-config';
+import {
+  findDuplicateApplication,
+  type JobApplicationCreatePayload,
+  type JobApplicationDetail,
+  type JobApplicationListResponse,
+  type JobApplicationSummary,
+} from '@/lib/api/contracts';
 import { getSafeExternalUrl } from '@/lib/url-safety';
 import { cn } from '@/lib/utils';
 
@@ -105,10 +116,38 @@ function JobRecommendationsInner() {
   const [savedIds, setSavedIds] = React.useState<Set<string>>(new Set());
   const [showSavedOnly, setShowSavedOnly] = React.useState(false);
 
+  const [trackedApps, setTrackedApps] = React.useState<
+    Array<Pick<JobApplicationSummary, 'id' | 'company' | 'job_title'>>
+  >([]);
+  const [trackingJobId, setTrackingJobId] = React.useState<string | null>(null);
+
   const [selectedJob, setSelectedJob] = React.useState<JobListing | null>(null);
   const [alertModalOpen, setAlertModalOpen] = React.useState(false);
   const [alertEmail, setAlertEmail] = React.useState('');
   const [alertFrequency, setAlertFrequency] = React.useState<'daily' | 'weekly'>('weekly');
+
+  React.useEffect(() => {
+    if (!user) return;
+    let active = true;
+    authenticatedApiRequest<JobApplicationListResponse>('/api/v1/applications?limit=100')
+      .then((res) => {
+        if (!active) return;
+        const items = Array.isArray(res.items) ? res.items : [];
+        setTrackedApps(
+          items.map((item) => ({
+            id: item.id,
+            company: item.company,
+            job_title: item.job_title,
+          }))
+        );
+      })
+      .catch(() => {
+        // Non-blocking: recommendation browsing still works if tracker stats cannot be loaded.
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   const fetchJobs = React.useCallback(async (searchTerm: string) => {
     const trimmed = searchTerm.trim() || 'Software Engineer';
@@ -211,6 +250,64 @@ function JobRecommendationsInner() {
     });
   }
 
+  async function handleTrackApplication(job: JobListing) {
+    if (!user || trackingJobId) return;
+    const existing = findDuplicateApplication(effectiveTrackedApps, job.company, job.title);
+    if (existing) {
+      toast({
+        title: 'Already tracked',
+        description: `${job.title} at ${job.company} is already in your Application Tracker.`,
+      });
+      return;
+    }
+
+    setTrackingJobId(job.id);
+    try {
+      const safeUrl = getSafeExternalUrl(job.url);
+      const payload: JobApplicationCreatePayload = {
+        company: job.company.slice(0, 200),
+        job_title: job.title.slice(0, 200),
+        location:
+          job.location && job.location !== 'Location not specified'
+            ? job.location.slice(0, 200)
+            : null,
+        salary_range: job.salary ? job.salary.slice(0, 120) : null,
+        employment_type: job.type ? job.type.slice(0, 80) : null,
+        job_url: safeUrl ? safeUrl.slice(0, 1000) : null,
+        job_description: job.description ? job.description.slice(0, 20000) : null,
+        source: 'job_recommendation',
+        status: 'saved',
+      };
+      const created = await authenticatedApiRequest<JobApplicationDetail>(
+        '/api/v1/applications',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      setTrackedApps((prev) => [
+        ...prev,
+        { id: created.id, company: created.company, job_title: created.job_title },
+      ]);
+      toast({
+        title: 'Added to Application Tracker',
+        description: `${created.job_title} at ${created.company}`,
+      });
+    } catch (err) {
+      toast({
+        title: 'Could not track application',
+        description:
+          err instanceof ApiError && err.status === 401
+            ? 'Your session has expired. Please sign in again.'
+            : err instanceof Error
+              ? err.message
+              : 'Please try again.',
+      });
+    } finally {
+      setTrackingJobId(null);
+    }
+  }
+
   function handleSearchSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setShowSavedOnly(false);
@@ -228,6 +325,7 @@ function JobRecommendationsInner() {
     setAlertEmail('');
   }
 
+  const effectiveTrackedApps = user ? trackedApps : [];
   const displayedJobs = showSavedOnly ? jobs.filter((job) => savedIds.has(job.id)) : jobs;
 
   const content = (
@@ -400,20 +498,57 @@ function JobRecommendationsInner() {
                       )}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => toggleSaveJob(job)}
-                        aria-pressed={isSaved}
-                      >
-                        <Bookmark
-                          className={cn('h-4 w-4', isSaved && 'fill-current text-primary')}
-                          aria-hidden="true"
-                        />
-                        {isSaved ? 'Saved' : 'Save'}
-                      </Button>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {user ? (
+                        (() => {
+                          const trackedMatch = findDuplicateApplication(
+                            effectiveTrackedApps,
+                            job.company,
+                            job.title
+                          );
+                          return trackedMatch ? (
+                            <Button asChild variant="secondary" size="sm">
+                              <Link
+                                href={`/applications/${encodeURIComponent(trackedMatch.id)}`}
+                              >
+                                <ClipboardCheck
+                                  className="h-4 w-4 text-success"
+                                  aria-hidden="true"
+                                />
+                                Tracked
+                              </Link>
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="default"
+                              size="sm"
+                              isLoading={trackingJobId === job.id}
+                              disabled={Boolean(trackingJobId)}
+                              onClick={() => void handleTrackApplication(job)}
+                            >
+                              {trackingJobId !== job.id && (
+                                <Plus className="h-4 w-4" aria-hidden="true" />
+                              )}
+                              Track
+                            </Button>
+                          );
+                        })()
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => toggleSaveJob(job)}
+                          aria-pressed={isSaved}
+                        >
+                          <Bookmark
+                            className={cn('h-4 w-4', isSaved && 'fill-current text-primary')}
+                            aria-hidden="true"
+                          />
+                          {isSaved ? 'Saved' : 'Save'}
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="outline"
@@ -455,13 +590,46 @@ function JobRecommendationsInner() {
                       External application link unavailable
                     </span>
                   )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => toggleSaveJob(selectedJob)}
-                  >
-                    {savedIds.has(selectedJob.id) ? 'Remove from saved' : 'Save job'}
-                  </Button>
+                  {user ? (
+                    (() => {
+                      const trackedMatch = findDuplicateApplication(
+                        effectiveTrackedApps,
+                        selectedJob.company,
+                        selectedJob.title
+                      );
+                      return trackedMatch ? (
+                        <Button asChild variant="outline">
+                          <Link
+                            href={`/applications/${encodeURIComponent(trackedMatch.id)}`}
+                          >
+                            <ClipboardCheck className="h-4 w-4 text-success" aria-hidden="true" />
+                            View in Tracker
+                          </Link>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          isLoading={trackingJobId === selectedJob.id}
+                          disabled={Boolean(trackingJobId)}
+                          onClick={() => void handleTrackApplication(selectedJob)}
+                        >
+                          {trackingJobId !== selectedJob.id && (
+                            <Plus className="h-4 w-4" aria-hidden="true" />
+                          )}
+                          Track Application
+                        </Button>
+                      );
+                    })()
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => toggleSaveJob(selectedJob)}
+                    >
+                      {savedIds.has(selectedJob.id) ? 'Remove from saved' : 'Save job'}
+                    </Button>
+                  )}
                   {safeExternalUrl ? (
                     <Button asChild>
                       <a href={safeExternalUrl} target="_blank" rel="noopener noreferrer">

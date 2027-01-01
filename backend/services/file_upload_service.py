@@ -1,12 +1,15 @@
 """Shared safe upload helpers for bounded local file handling."""
 
 import re
+import stat
 import zipfile
 from pathlib import Path
 
 
 MAX_DOCUMENT_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
+MAX_DOCUMENT_SINGLE_MEMBER_BYTES = 10 * 1024 * 1024
 MAX_DOCUMENT_ZIP_MEMBERS = 500
+_ZIP_READ_CHUNK_BYTES = 64 * 1024
 
 
 class InvalidUploadContentError(ValueError):
@@ -101,16 +104,42 @@ def validate_document_content(file_path: Path, suffix: str) -> None:
                 parts = Path(name).parts
                 if name.startswith("/") or ".." in parts or name in names:
                     raise InvalidUploadContentError("document contains an unsafe archive path")
+                if stat.S_ISLNK(member.external_attr >> 16):
+                    raise InvalidUploadContentError("document contains an unsafe symbolic link")
+                if name.casefold().endswith("/vbaproject.bin") or name.casefold() == "vbaproject.bin":
+                    raise InvalidUploadContentError("macro-enabled documents are not accepted")
                 names.add(name)
+                if member.file_size > MAX_DOCUMENT_SINGLE_MEMBER_BYTES:
+                    raise InvalidUploadContentError("document member expands beyond the safe limit")
                 total_uncompressed += member.file_size
                 if total_uncompressed > MAX_DOCUMENT_UNCOMPRESSED_BYTES:
                     raise InvalidUploadContentError("document expands beyond the safe limit")
             if "[Content_Types].xml" not in names or "word/document.xml" not in names:
                 raise InvalidUploadContentError("DOCX package is incomplete")
-            if any(name.casefold().endswith("/vbaproject.bin") for name in names):
-                raise InvalidUploadContentError("macro-enabled documents are not accepted")
-            if archive.testzip() is not None:
-                raise InvalidUploadContentError("document archive is corrupt")
+            # Stream-read actual decompressed bytes to defeat spoofed ZIP headers
+            # and verify CRC-32 checksums in a single bounded pass (without double
+            # decompression or allocating unbounded memory in archive.testzip()).
+            actual_total = 0
+            for member in members:
+                if member.is_dir():
+                    continue
+                member_bytes = 0
+                with archive.open(member, "r") as stream:
+                    while True:
+                        remaining = min(
+                            MAX_DOCUMENT_SINGLE_MEMBER_BYTES - member_bytes,
+                            MAX_DOCUMENT_UNCOMPRESSED_BYTES - actual_total,
+                        )
+                        chunk = stream.read(min(_ZIP_READ_CHUNK_BYTES, remaining + 1))
+                        if not chunk:
+                            break
+                        member_bytes += len(chunk)
+                        actual_total += len(chunk)
+                        if (
+                            member_bytes > MAX_DOCUMENT_SINGLE_MEMBER_BYTES
+                            or actual_total > MAX_DOCUMENT_UNCOMPRESSED_BYTES
+                        ):
+                            raise InvalidUploadContentError("document expands beyond the safe limit")
     except InvalidUploadContentError:
         raise
     except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:

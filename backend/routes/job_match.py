@@ -24,7 +24,7 @@ from services.job_match_api_service import JobMatchAPIError, JobMatchAPIService
 
 router = APIRouter()
 
-SUPPORTED_JD_FILE_TYPES = {".pdf", ".docx", ".doc"}
+SUPPORTED_JD_FILE_TYPES = {".pdf", ".docx"}
 UPLOAD_COPY_CHUNK_BYTES = 1024 * 1024
 job_match_api_service = JobMatchAPIService()
 
@@ -53,7 +53,7 @@ async def match_resume_to_job(
                 raise JobMatchAPIError(
                     400,
                     "unsupported_job_description_document",
-                    "Unsupported JD document type. Please upload a PDF, DOCX, or DOC file.",
+                    "Unsupported JD document type. Please upload a PDF or DOCX file.",
                 )
             temp_path = _save_temp_upload(file, suffix)
 

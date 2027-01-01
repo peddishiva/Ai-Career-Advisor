@@ -44,9 +44,11 @@ class JdxrSessionError(Exception):
 class JdxrSessionService:
     """Create and operate on independent JDxR sessions."""
 
-    SESSION_ID_PATTERN = re.compile(r"^[a-fA-F0-9-]{36}$")
-    SUPPORTED_RESUME_TYPES = {".pdf", ".docx", ".doc"}
-    SUPPORTED_JD_TYPES = {".pdf", ".docx", ".doc"}
+    SESSION_ID_PATTERN = re.compile(
+        r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
+    )
+    SUPPORTED_RESUME_TYPES = {".pdf", ".docx"}
+    SUPPORTED_JD_TYPES = {".pdf", ".docx"}
 
     def __init__(
         self,
@@ -293,7 +295,7 @@ class JdxrSessionService:
         if not filename:
             raise JdxrSessionError(400, f"missing_{label.replace(' ', '_')}", f"Please upload a {label} document.")
         if suffix not in allowed_types:
-            raise JdxrSessionError(400, f"unsupported_{label.replace(' ', '_')}_document", f"Unsupported {label} type. Please upload a PDF, DOCX, or DOC file.")
+            raise JdxrSessionError(400, f"unsupported_{label.replace(' ', '_')}_document", f"Unsupported {label} type. Please upload a PDF or DOCX file.")
         return filename, suffix
 
     def _jd_metadata(self, parsed: Dict[str, Any], validation: Dict[str, Any], filename: str, document_id: str, size_bytes: int) -> Dict[str, Any]:

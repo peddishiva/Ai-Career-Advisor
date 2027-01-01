@@ -15,7 +15,7 @@ class AuthConfig:
     issuer: str = ""
     audience: str = "authenticated"
     jwks_url: str = ""
-    algorithms: Tuple[str, ...] = ("HS256",)
+    algorithms: Tuple[str, ...] = ("ES256",)
     jwt_secret: Optional[str] = field(default=None, repr=False)
 
     @property
@@ -38,14 +38,15 @@ def load_auth_config() -> AuthConfig:
     jwks_url = os.getenv("SUPABASE_JWKS_URL", "").strip() or (
         f"{issuer}/.well-known/jwks.json" if issuer else ""
     )
-    raw_algorithms = os.getenv("SUPABASE_JWT_ALGORITHMS", "HS256")
+    raw_algorithms = os.getenv("SUPABASE_JWT_ALGORITHMS", "ES256")
     algorithms = tuple(
         algorithm.strip().upper()
         for algorithm in raw_algorithms.split(",")
         if algorithm.strip() and algorithm.strip().upper() in SUPPORTED_JWT_ALGORITHMS
     )
     if not algorithms:
-        algorithms = ("HS256",)
+        # Fail closed to asymmetric ES256 (JWKS) rather than downgrading to HS256.
+        algorithms = ("ES256",)
 
     # Reject obviously malformed public configuration early without logging values.
     parsed_url = urlparse(supabase_url) if supabase_url else None

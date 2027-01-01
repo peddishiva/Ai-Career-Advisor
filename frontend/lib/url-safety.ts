@@ -22,6 +22,9 @@ export function getSafeExternalUrl(rawUrl: unknown): string | null {
     if (!parsed.hostname) {
       return null;
     }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
     return parsed.toString();
   } catch {
     return null;

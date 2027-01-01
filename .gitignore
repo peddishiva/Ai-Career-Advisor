@@ -180,7 +180,7 @@ uploads/
 
 # ===== SECURITY: Exclude all Markdown documentation files =====
 *.md
-!README.md
+!/README.md
 
 # ===== DOCUMENTATION: Exclude unnecessary text files =====
 *TROUBLESHOOTING*.txt
@@ -234,3 +234,9 @@ frontend/AGENTS.md
 *.sqlite*
 *.jks
 *.keystore
+
+# Local database backups (contain account PII/metadata — never commit)
+backups/
+*.backup.json
+*.backup.sql
+*.backup.sha256

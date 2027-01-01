@@ -3,6 +3,7 @@
 import os
 from dataclasses import dataclass
 from typing import Dict, Tuple
+from urllib.parse import quote
 
 
 AI_ENABLED = False
@@ -20,7 +21,7 @@ MAX_OUTPUT_CHARS = 12_000
 PROVIDER_TIMEOUT_SECONDS = 10.0
 MAX_PROVIDER_RETRIES = 0
 AI_PROVIDER_NAME = "gemini"
-AI_MODEL_NAME = "gemini-2.0-flash-001"
+AI_MODEL_NAME = "gemini-3.8-flash"
 AI_API_KEY_ENV_VAR = "GEMINI_API_KEY"
 AI_MAX_OUTPUT_TOKENS = 1_500
 AI_TEMPERATURE = 0.2
@@ -91,3 +92,19 @@ def load_ai_config() -> AIProviderConfig:
         api_key_env_var=api_key_env_var,
         provider_url=provider_url,
     )
+
+
+def build_provider_endpoint_url(config: AIProviderConfig) -> str:
+    """Resolve the provider endpoint URL from centralized AI configuration."""
+
+    model_name = (config.model_name or "").strip()
+    if not model_name:
+        raise ValueError("AI model name must be a non-empty string.")
+    template = (config.provider_url or "").strip()
+    if not template:
+        raise ValueError("AI provider URL must be a non-empty string.")
+    encoded_model = quote(model_name, safe="-_.")
+    if "{model}" in template:
+        return template.format(model=encoded_model)
+    return template
+

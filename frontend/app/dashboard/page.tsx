@@ -6,8 +6,8 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Briefcase,
+  ClipboardList,
   FileText,
-  Settings,
   Upload,
 } from 'lucide-react';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
@@ -21,6 +21,7 @@ import { ApiError, authenticatedApiRequest } from '@/lib/api/api-client';
 import {
   normalizeDeterministicAnalysis,
   selectActiveResume,
+  type JobApplicationStats,
   type NormalizedAnalysis,
   type ResumeDetailRecord,
   type ResumeSummaryRecord,
@@ -50,6 +51,7 @@ function DashboardContent() {
   const [resumes, setResumes] = React.useState<ResumeSummaryRecord[]>([]);
   const [activeResume, setActiveResume] = React.useState<ResumeSummaryRecord | null>(null);
   const [analysis, setAnalysis] = React.useState<NormalizedAnalysis | null>(null);
+  const [appStats, setAppStats] = React.useState<JobApplicationStats | null>(null);
   const [loadingData, setLoadingData] = React.useState(true);
   const [apiError, setApiError] = React.useState<string | null>(null);
 
@@ -61,15 +63,22 @@ function DashboardContent() {
       setApiError(null);
 
       try {
-        const [profileRes, resumesRes] = await Promise.allSettled([
+        const [profileRes, resumesRes, appStatsRes] = await Promise.allSettled([
           authenticatedApiRequest<ProfileRecord>('/api/v1/profile'),
           authenticatedApiRequest<ResumeSummaryRecord[]>('/api/v1/resumes'),
+          authenticatedApiRequest<JobApplicationStats>('/api/v1/applications/stats'),
         ]);
 
         if (!active) return;
 
         if (profileRes.status === 'fulfilled' && profileRes.value) {
           setProfile(profileRes.value);
+        }
+
+        if (appStatsRes.status === 'fulfilled' && appStatsRes.value) {
+          setAppStats(appStatsRes.value);
+        } else {
+          setAppStats(null);
         }
 
         if (resumesRes.status === 'fulfilled') {
@@ -347,6 +356,35 @@ function DashboardContent() {
           </div>
         )}
 
+        {/* Application Tracker Summary */}
+        <section aria-label="Application tracking summary">
+          <Card>
+            <CardContent className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <ClipboardList className="h-4 w-4 text-primary" aria-hidden="true" />
+                  <h2 className="font-display text-base font-semibold text-foreground">
+                    Application Tracker
+                  </h2>
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  {loadingData
+                    ? 'Loading your job application pipeline…'
+                    : appStats && appStats.total > 0
+                      ? `${appStats.total} tracked · ${appStats.active_pipeline} active · ${appStats.interviews} interviewing · ${appStats.offers} ${appStats.offers === 1 ? 'offer' : 'offers'}`
+                      : 'Keep saved roles, status milestones, interview notes, and deterministic match scores in one place.'}
+                </p>
+              </div>
+              <Button asChild variant="outline" size="sm" className="shrink-0">
+                <Link href="/applications">
+                  Open Tracker
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              </Button>
+            </CardContent>
+          </Card>
+        </section>
+
         {/* Quick Actions */}
         <section aria-label="Workspace tools" className="space-y-4">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -354,6 +392,12 @@ function DashboardContent() {
           </h2>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {[
+              {
+                title: 'Applications',
+                description: 'Manage your saved jobs, application stages, interviews, and AI insights.',
+                href: '/applications',
+                icon: ClipboardList,
+              },
               {
                 title: 'Resume Analysis',
                 description: 'Inspect full deterministic scoring and request grounded AI coaching.',
@@ -371,12 +415,6 @@ function DashboardContent() {
                 description: 'Browse role recommendations tailored to your skill profile.',
                 href: '/job-recommendation',
                 icon: Briefcase,
-              },
-              {
-                title: 'Profile & Settings',
-                description: 'Manage display name, password security, and appearance preferences.',
-                href: '/profile',
-                icon: Settings,
               },
             ].map((tool) => {
               const Icon = tool.icon;

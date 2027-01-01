@@ -6,16 +6,27 @@ import {
   resolveApiBaseUrl,
 } from '../api/api-config';
 import {
+  ALLOWED_APPLICATION_TRANSITIONS,
+  APPLICATION_STATUS_META,
+  APPLICATION_STATUS_ORDER,
   buildAnonymousAiGuidanceRequest,
   buildAnonymousAiImprovementsUrl,
+  buildApplicationAiPayload,
+  buildApplicationMatchPayload,
+  buildApplicationsQueryString,
   buildAuthenticatedAiGuidancePayload,
   buildAuthenticatedAiImprovementsPayload,
   buildJdxrEndpoints,
   extractJdxrSessionId,
+  findDuplicateApplication,
+  getAllowedNextStatuses,
+  isDuplicateApplication,
   normalizeAiGuidanceResponse,
   normalizeAiImprovementsResponse,
+  normalizeApplicationMatchData,
   normalizeDeterministicAnalysis,
   normalizeJdxrAnalyzeResponse,
+  resolveResumeLabel,
   selectActiveResume,
   unwrapAnonymousUpload,
   unwrapAuthenticatedUpload,
@@ -67,6 +78,13 @@ test('extractApiErrorMessage supports FastAPI detail and structured message payl
   assert.equal(
     extractApiErrorMessage({ detail: 'Database deletion failed. Please try again.' }, 'Fallback'),
     'Database deletion failed. Please try again.'
+  );
+  assert.equal(
+    extractApiErrorMessage(
+      { detail: [{ msg: 'Value error, Job URL must use http:// or https://.' }] },
+      'Fallback'
+    ),
+    'Job URL must use http:// or https://.'
   );
   assert.equal(extractApiErrorMessage(null, 'Fallback'), 'Fallback');
 });
@@ -295,3 +313,98 @@ test('AI response normalizers handle complete responses and disabled/grounding_f
     'Built FastAPI endpoints serving 10k requests/day'
   );
 });
+
+test('buildApplicationsQueryString encodes filters, clamps limit/offset, and omits all status', () => {
+  assert.equal(buildApplicationsQueryString(), '');
+  assert.equal(
+    buildApplicationsQueryString({
+      status: 'all',
+      search: '   ',
+      sort: 'updated_desc',
+      limit: 20,
+      offset: 0,
+    }),
+    '?sort=updated_desc&limit=20&offset=0'
+  );
+  assert.equal(
+    buildApplicationsQueryString({
+      status: 'interview',
+      search: '  Acme Corp  ',
+      sort: 'match_desc',
+      limit: 250,
+      offset: -5,
+    }),
+    '?status=interview&search=Acme+Corp&sort=match_desc&limit=100&offset=0'
+  );
+});
+
+test('getAllowedNextStatuses mirrors backend Phase 4D transition rules', () => {
+  for (const status of APPLICATION_STATUS_ORDER) {
+    assert.ok(APPLICATION_STATUS_META[status].label.length > 0);
+    assert.deepEqual(getAllowedNextStatuses(status), ALLOWED_APPLICATION_TRANSITIONS[status]);
+  }
+  assert.deepEqual(getAllowedNextStatuses('saved'), ['saved', 'applied', 'withdrawn']);
+  assert.equal(getAllowedNextStatuses('saved').includes('offer'), false);
+  assert.equal(getAllowedNextStatuses('accepted').includes('rejected'), false);
+  assert.equal(getAllowedNextStatuses('rejected').includes('applied'), true);
+  assert.equal(getAllowedNextStatuses('offer').includes('accepted'), true);
+});
+
+test('duplicate detection matches company and title case-insensitively with trimming', () => {
+  const existing = [
+    { id: 'app-1', company: 'Acme Systems', job_title: 'Senior Backend Engineer' },
+    { id: 'app-2', company: 'Globex', job_title: 'Data Engineer' },
+  ];
+  assert.equal(isDuplicateApplication(existing, ' acme systems ', 'senior backend engineer'), true);
+  assert.equal(
+    findDuplicateApplication(existing, 'ACME SYSTEMS', 'Senior Backend Engineer')?.id,
+    'app-1'
+  );
+  assert.equal(isDuplicateApplication(existing, 'Acme Systems', 'Frontend Engineer'), false);
+  assert.equal(findDuplicateApplication(existing, '   ', '   '), null);
+});
+
+test('normalizeApplicationMatchData reuses JDxR normalizer and payload builders respect extra=forbid', () => {
+  const normalized = normalizeApplicationMatchData(
+    {
+      score: 78,
+      readiness: 'Good Match',
+      required_skills: {
+        score: 80,
+        matched: [{ skill: 'TypeScript' }],
+        missing: [{ skill: 'GraphQL' }],
+      },
+    },
+    'Full Stack Engineer'
+  );
+  assert.ok(normalized);
+  assert.equal(normalized.overall_score, 78);
+  assert.equal(normalized.job_title, 'Full Stack Engineer');
+  assert.deepEqual(normalized.matched_skills, ['TypeScript']);
+  assert.deepEqual(normalized.missing_skills, ['GraphQL']);
+  assert.equal(normalizeApplicationMatchData(null), null);
+
+  assert.deepEqual(buildApplicationAiPayload('jdxr_gap_explanation'), {
+    task: 'jdxr_gap_explanation',
+  });
+  assert.deepEqual(buildApplicationAiPayload('jdxr_interview_guidance', '  res-123  '), {
+    task: 'jdxr_interview_guidance',
+    resume_id: 'res-123',
+  });
+  assert.deepEqual(buildApplicationMatchPayload('  '), {});
+  assert.deepEqual(buildApplicationMatchPayload('res-456'), { resume_id: 'res-456' });
+});
+
+test('resolveResumeLabel displays filename when available and falls back safely', () => {
+  const resumes = [{ id: '12345678-1234-1234-1234-123456789abc', filename: 'backend-cv.pdf' }];
+  assert.equal(
+    resolveResumeLabel('12345678-1234-1234-1234-123456789abc', resumes),
+    'backend-cv.pdf'
+  );
+  assert.equal(
+    resolveResumeLabel('abcdef12-0000-0000-0000-000000000000', resumes),
+    'Resume abcdef12…'
+  );
+  assert.equal(resolveResumeLabel(null, resumes), 'No resume linked');
+});
+

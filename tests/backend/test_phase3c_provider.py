@@ -23,7 +23,12 @@ from ai.provider import (
     NullAIProvider,
     build_configured_provider,
 )
-from config.ai_config import AIProviderConfig
+from config.ai_config import (
+    AI_MODEL_NAME,
+    AIProviderConfig,
+    build_provider_endpoint_url,
+    load_ai_config,
+)
 
 
 class TestPhase3CProvider(unittest.TestCase):
@@ -163,6 +168,34 @@ class TestPhase3CProvider(unittest.TestCase):
             AIProviderConfig(enabled=True, provider_name="mock", model_name="mock-test")
         )
         self.assertIsInstance(mock_provider, MockAIProvider)
+
+    def test_default_model_and_endpoint_builder(self):
+        self.assertEqual("gemini-3.8-flash", AI_MODEL_NAME)
+        self.assertNotIn("gemini-2.0-flash", AI_MODEL_NAME)
+        default_config = load_ai_config()
+        self.assertEqual(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL_NAME}:generateContent",
+            build_provider_endpoint_url(default_config),
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "AI_MODEL": "gemini-3.5-flash",
+                "AI_PROVIDER_URL": "https://proxy.example.invalid/models/{model}:generateContent",
+            },
+            clear=False,
+        ):
+            overridden = load_ai_config()
+            self.assertEqual(
+                "https://proxy.example.invalid/models/gemini-3.5-flash:generateContent",
+                build_provider_endpoint_url(overridden),
+            )
+        encoded = build_provider_endpoint_url(
+            AIProviderConfig(model_name="bad/model?key=x", provider_url="https://example.invalid/{model}")
+        )
+        self.assertNotIn("?key=", encoded)
+        with self.assertRaises(ValueError):
+            build_provider_endpoint_url(AIProviderConfig(model_name="   "))
 
 
 if __name__ == "__main__":

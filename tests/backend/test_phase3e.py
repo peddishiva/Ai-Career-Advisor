@@ -119,8 +119,35 @@ class TestPhase3ESecurity(unittest.TestCase):
             jobs = asyncio.run(jobs_route.call_gemini_for_jobs("safe prompt", config=config))
         self.assertEqual(8, len(jobs))
         self.assertNotIn("key=", post.call_args.args[0])
+        self.assertIn(config.model_name, post.call_args.args[0])
         self.assertEqual("do-not-log", post.call_args.kwargs["headers"]["x-goog-api-key"])
         self.assertLessEqual(post.call_args.kwargs["timeout"], 15.0)
+
+    def test_job_recommendations_use_configured_model_and_provider_url(self):
+        config = AIProviderConfig(
+            enabled=True,
+            provider_name="gemini",
+            model_name="gemini-3.5-flash",
+            provider_url="https://example.invalid/v1beta/models/{model}:generateContent",
+            api_key_env_var="PHASE3E_TEST_KEY",
+        )
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "candidates": [{
+                "content": {"parts": [{"text": json.dumps([
+                    {"title": "Backend Engineer", "company": "Acme", "location": "Remote", "salary": "N/A", "description": "APIs"}
+                ])}]}
+            }]
+        }
+        with patch.dict(os.environ, {"PHASE3E_TEST_KEY": "test-key"}, clear=False), patch(
+            "routes.jobs.requests.post", return_value=response
+        ) as post:
+            jobs = asyncio.run(jobs_route.call_gemini_for_jobs("safe prompt", config=config))
+        self.assertEqual(1, len(jobs))
+        self.assertEqual(
+            "https://example.invalid/v1beta/models/gemini-3.5-flash:generateContent",
+            post.call_args.args[0],
+        )
 
     def test_job_recommendations_fail_closed_without_ai(self):
         with patch.dict(os.environ, {"AI_ENABLED": "false", "GEMINI_API_KEY": "placeholder"}, clear=False):

@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import {
   ArrowLeftRight,
   Briefcase,
+  ClipboardList,
   FileText,
   LayoutDashboard,
   Menu,
@@ -29,6 +30,7 @@ interface AppShellProps {
 
 const WORKSPACE_NAV = [
   { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+  { label: 'Applications', href: '/applications', icon: ClipboardList },
   { label: 'Resume Analysis', href: '/analysis', icon: FileText },
   { label: 'JDxR Analyser', href: '/jdxr-analyser', icon: ArrowLeftRight },
   { label: 'Job Matches', href: '/job-recommendation', icon: Briefcase },

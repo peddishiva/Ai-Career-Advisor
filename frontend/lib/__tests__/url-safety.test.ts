@@ -38,4 +38,6 @@ test('rejects empty, null, malformed, relative, and control-character inputs', (
   assert.equal(getSafeExternalUrl('/internal/path'), null);
   assert.equal(getSafeExternalUrl('java\nscript:alert(1)'), null);
   assert.equal(getSafeExternalUrl('https://example.com/\x00bad'), null);
+  assert.equal(getSafeExternalUrl('https://user:pass@example.com/job'), null);
+  assert.equal(getSafeExternalUrl('https://token@example.com/job'), null);
 });

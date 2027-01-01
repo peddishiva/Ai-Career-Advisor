@@ -5,7 +5,6 @@ Main application entry point
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -15,7 +14,8 @@ backend_dir = Path(__file__).resolve().parent
 load_dotenv(backend_dir / ".env")
 load_dotenv(backend_dir.parent / ".env")
 
-from config.security_config import load_cors_origins
+from config.database_config import is_deployed_environment
+from config.security_config import load_allow_private_network_cors, load_cors_origins
 from services.jdxr_retention_service import cleanup_jdxr_storage
 from api.v1.router import router as api_v1_router
 from routes.upload import router as upload_router
@@ -38,7 +38,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    allow_private_network=True,
+    allow_private_network=load_allow_private_network_cors(),
 )
 
 # Ensure uploads directory exists
@@ -57,9 +57,12 @@ app.include_router(api_v1_router, prefix="/api/v1", tags=["API v1"])
 
 @app.middleware("http")
 async def mark_legacy_api_responses(request, call_next):
-    """Keep Phase 3 routes compatible while making their migration status explicit."""
+    """Apply baseline security headers and mark Phase 3 compatibility routes."""
 
     response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
     path = request.url.path
     if path.startswith("/api/") and not path.startswith("/api/v1/"):
         response.headers["Deprecation"] = "true"
@@ -85,9 +88,10 @@ async def health_check():
 
 if __name__ == "__main__":
     import uvicorn
+    port = int(os.getenv("PORT", "5000"))
     uvicorn.run(
         "main:app",
         host="0.0.0.0",
-        port=5000,
-        reload=True
+        port=port,
+        reload=not is_deployed_environment(),
     )

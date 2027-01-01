@@ -2,11 +2,19 @@
 
 import json
 import os
+import time
 from typing import Any, Protocol, runtime_checkable
 
 import requests
 
-from config.ai_config import AIProviderConfig, load_ai_config
+from config.ai_config import (
+    AIProviderConfig,
+    MAX_OUTPUT_CHARS,
+    build_provider_endpoint_url,
+    load_ai_config,
+)
+
+MAX_RETRY_BACKOFF_SECONDS = 2.0
 
 from .contracts import AIRequest, AIResponse, AIResponseStatus, AITaskType
 
@@ -189,10 +197,11 @@ class GeminiProvider:
                 "responseMimeType": "application/json",
             },
         }
-        url = self.config.provider_url.format(model=self.config.model_name)
+        url = build_provider_endpoint_url(self.config)
         headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
 
-        for attempt in range(self.config.retry_limit + 1):
+        retry_limit = max(0, min(int(self.config.retry_limit), 3))
+        for attempt in range(retry_limit + 1):
             try:
                 response = requests.post(
                     url,
@@ -201,18 +210,26 @@ class GeminiProvider:
                     timeout=self.config.timeout_seconds,
                 )
             except requests.Timeout as error:
-                if attempt < self.config.retry_limit:
+                if attempt < retry_limit:
+                    time.sleep(min(0.5 * (2 ** attempt), MAX_RETRY_BACKOFF_SECONDS))
                     continue
                 raise AIProviderTimeout("AI provider request timed out.") from error
+            except requests.ConnectionError as error:
+                if attempt < retry_limit:
+                    time.sleep(min(0.5 * (2 ** attempt), MAX_RETRY_BACKOFF_SECONDS))
+                    continue
+                raise AIProviderUnavailable("AI provider request failed.") from error
             except requests.RequestException as error:
                 raise AIProviderUnavailable("AI provider request failed.") from error
 
             if response.status_code == 429:
-                if attempt < self.config.retry_limit:
+                if attempt < retry_limit:
+                    time.sleep(self._retry_delay(response, attempt))
                     continue
                 raise AIProviderRateLimited("AI provider rate limit reached.")
             if response.status_code >= 500:
-                if attempt < self.config.retry_limit:
+                if attempt < retry_limit:
+                    time.sleep(self._retry_delay(response, attempt))
                     continue
                 raise AIProviderUnavailable("AI provider is temporarily unavailable.")
             if response.status_code < 200 or response.status_code >= 300:
@@ -220,6 +237,17 @@ class GeminiProvider:
             return self._parse_response(response)
 
         raise AIProviderUnavailable("AI provider request failed.")
+
+    def _retry_delay(self, response: Any, attempt: int) -> float:
+        default_delay = min(0.5 * (2 ** attempt), MAX_RETRY_BACKOFF_SECONDS)
+        headers = getattr(response, "headers", None)
+        retry_after = headers.get("Retry-After") if headers else None
+        if retry_after:
+            try:
+                return min(max(float(retry_after), 0.0), MAX_RETRY_BACKOFF_SECONDS)
+            except ValueError:
+                pass
+        return default_delay
 
     def _render_prompt(self, request: AIRequest) -> str:
         package = {
@@ -241,6 +269,8 @@ class GeminiProvider:
             text = next((part.get("text") for part in parts if isinstance(part, dict) and part.get("text")), "")
             if not isinstance(text, str) or not text.strip() or text.lstrip().startswith("```"):
                 raise ValueError("response did not contain strict JSON text")
+            if len(text) > MAX_OUTPUT_CHARS:
+                raise ValueError("response exceeded maximum allowed size")
             decoded = json.loads(text)
             if not isinstance(decoded, dict):
                 raise ValueError("response JSON must be an object")
