@@ -1,7 +1,9 @@
 """Dedicated JDxR session API."""
 
+from contextlib import nullcontext
 from typing import Optional
 
+from anyio import to_thread
 from fastapi import APIRouter, Body, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
@@ -107,18 +109,25 @@ async def generate_jdxr_ai(
             AITaskType.JDXR_INTERVIEW_GUIDANCE,
         }:
             raise AIEnrichmentError(422, "unsupported_ai_task", "This AI task is not supported for JDxR.")
-        if ai_enrichment_service.orchestrator.enabled and not ai_request_guard.allow(
-            "jdxr", session_id, task.value, ""
-        ):
-            return JSONResponse(
-                status_code=429,
-                content={"success": False, "error": "ai_request_cooldown", "message": "Please wait before requesting AI guidance again."},
-            )
-        result = ai_enrichment_service.enrich_jdxr(
-            session_id,
-            task,
-            session_service=jdxr_session_service,
+        guard_ctx = (
+            ai_request_guard.guard("jdxr", session_id, task.value, "")
+            if ai_enrichment_service.orchestrator.enabled
+            else nullcontext((True, 0))
         )
+        with guard_ctx as (allowed, retry_after):
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                    content={"success": False, "error": "ai_request_cooldown", "message": "Please wait before requesting AI guidance again."},
+                )
+            result = await to_thread.run_sync(
+                lambda: ai_enrichment_service.enrich_jdxr(
+                    session_id,
+                    task,
+                    session_service=jdxr_session_service,
+                )
+            )
         return JSONResponse(status_code=200, content={"success": True, **result.model_dump(mode="json")})
     except JdxrSessionError as exc:
         return JSONResponse(status_code=exc.status_code, content=exc.payload)
@@ -132,17 +141,24 @@ async def generate_jdxr_ai(
 async def generate_jdxr_improvements(session_id: str):
     """Generate explicit Phase 3D resume improvements for the selected JDxR session."""
     try:
-        if ai_enrichment_service.orchestrator.enabled and not ai_request_guard.allow(
-            "jdxr", session_id, AITaskType.JDXR_RESUME_IMPROVEMENT.value, ""
-        ):
-            return JSONResponse(
-                status_code=429,
-                content={"success": False, "error": "ai_request_cooldown", "message": "Please wait before requesting resume improvements again."},
-            )
-        result = ai_enrichment_service.enrich_jdxr_improvements(
-            session_id,
-            session_service=jdxr_session_service,
+        guard_ctx = (
+            ai_request_guard.guard("jdxr", session_id, AITaskType.JDXR_RESUME_IMPROVEMENT.value, "")
+            if ai_enrichment_service.orchestrator.enabled
+            else nullcontext((True, 0))
         )
+        with guard_ctx as (allowed, retry_after):
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                    content={"success": False, "error": "ai_request_cooldown", "message": "Please wait before requesting resume improvements again."},
+                )
+            result = await to_thread.run_sync(
+                lambda: ai_enrichment_service.enrich_jdxr_improvements(
+                    session_id,
+                    session_service=jdxr_session_service,
+                )
+            )
         return JSONResponse(status_code=200, content={"success": True, **result.model_dump(mode="json")})
     except JdxrSessionError as exc:
         return JSONResponse(status_code=exc.status_code, content=exc.payload)

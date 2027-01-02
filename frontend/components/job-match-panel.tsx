@@ -3,28 +3,9 @@
 import * as React from 'react';
 import { Check, AlertTriangle } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import type { JobMatchAnalysis } from '@/lib/api/contracts';
 
-export interface JobMatchAnalysis {
-  overall_score: number;
-  match_percentage?: number;
-  skill_match_score?: number;
-  semantic_similarity?: number;
-  experience_match_score?: number;
-  matched_skills?: string[];
-  missing_skills?: string[];
-  strengths?: string[];
-  gaps?: string[];
-  recommendations?: string[];
-  summary?: string;
-  job_title?: string;
-  score_breakdown?: {
-    required_skills?: number;
-    preferred_skills?: number;
-    semantic_similarity?: number;
-    experience?: number;
-    [key: string]: number | undefined;
-  };
-}
+export type { JobMatchAnalysis };
 
 interface JobMatchResultsProps {
   analysis: JobMatchAnalysis;

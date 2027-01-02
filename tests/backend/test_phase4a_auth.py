@@ -220,7 +220,7 @@ class TestPhase4AAuth(unittest.TestCase):
         self.assertEqual("hs256-user", user.user_id)
 
         # Reject wrong secret
-        wrong_secret_token = jwt.encode(base_claims, "wrong-secret-0123456789abcdef", algorithm="HS256")
+        wrong_secret_token = jwt.encode(base_claims, "wrong-unit-test-hs256-secret-0123456789abcdef", algorithm="HS256")
         with self.assertRaises(AuthenticationError):
             hs256_verifier.verify_token(wrong_secret_token)
 

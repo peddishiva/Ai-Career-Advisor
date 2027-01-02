@@ -4,12 +4,15 @@ Complete Project Workflow Test
 Tests the entire data flow from resume upload to AI analysis and job recommendations
 """
 
+import io
+import os
 import sys
+import time
 import requests
 from pathlib import Path
 from dotenv import load_dotenv
 
-if hasattr(sys.stdout, 'reconfigure'):
+if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(encoding='utf-8')
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

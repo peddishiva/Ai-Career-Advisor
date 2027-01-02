@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatusBanner } from '@/components/ui/status-banner';
 import { ApiError, authenticatedApiRequest } from '@/lib/api/api-client';
+import { AI_API_TIMEOUT_MS } from '@/lib/api/api-config';
 import {
   JDXR_TASK_TABS,
   buildApplicationAiPayload,
@@ -325,6 +326,7 @@ export function ApplicationAIPanel({
         {
           method: 'POST',
           body: JSON.stringify(buildApplicationAiPayload(task, resumeToUse)),
+          timeoutMs: AI_API_TIMEOUT_MS,
         }
       );
 

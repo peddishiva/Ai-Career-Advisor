@@ -1,11 +1,19 @@
 /**
- * Centralized frontend API base URL resolution and backend error extraction.
+ * Centralized frontend API base URL resolution, timeout deadlines, and error extraction.
+ *
+ * Timeout budgets align with Render Free cold starts (~60s) and backend Gemini
+ * worst-case retry duration (2 × (5s connect + 25s read) + 2s backoff = 62s):
+ * - STANDARD_API_TIMEOUT_MS (65s): uploads, CRUD, session init, auth-backed reads.
+ * - AI_API_TIMEOUT_MS (90s): AI guidance, improvements, and job recommendations.
  *
  * - Development/test: defaults to http://localhost:5000 when NEXT_PUBLIC_API_URL is unset.
  * - Production: requires NEXT_PUBLIC_API_URL to be an explicit HTTPS URL and rejects localhost.
  */
 
 const LOCAL_DEV_DEFAULT_API_URL = 'http://localhost:5000';
+
+export const STANDARD_API_TIMEOUT_MS = 65_000;
+export const AI_API_TIMEOUT_MS = 90_000;
 
 const LOCAL_HOSTNAMES = new Set([
   'localhost',
@@ -19,6 +27,81 @@ export class ApiConfigError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ApiConfigError';
+  }
+}
+
+export class RequestTimeoutError extends Error {
+  status = 504;
+
+  constructor(
+    message = 'The server took too long to respond (free-tier instances can take up to 60 seconds to wake up, and AI requests may retry once). Your inputs are preserved — please retry.'
+  ) {
+    super(message);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+export class RequestCancelledError extends Error {
+  status = 499;
+
+  constructor(message = 'The request was cancelled.') {
+    super(message);
+    this.name = 'RequestCancelledError';
+  }
+}
+
+export interface FetchWithTimeoutInit extends RequestInit {
+  timeoutMs?: number;
+}
+
+export async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: FetchWithTimeoutInit = {}
+): Promise<Response> {
+  const { timeoutMs = STANDARD_API_TIMEOUT_MS, signal: externalSignal, ...fetchInit } = init;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : undefined;
+
+  try {
+    return await fetch(input, {
+      ...fetchInit,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new RequestTimeoutError();
+    }
+    const isAbort =
+      (err instanceof Error && err.name === 'AbortError') ||
+      (typeof DOMException !== 'undefined' &&
+        err instanceof DOMException &&
+        err.name === 'AbortError');
+    if (isAbort || externalSignal?.aborted) {
+      throw new RequestCancelledError();
+    }
+    throw err;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 

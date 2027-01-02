@@ -22,6 +22,7 @@ from .provider import (
     AIProviderInvalidResponse,
     NullAIProvider,
     build_configured_provider,
+    emit_ai_diagnostic,
     normalize_provider_error,
 )
 from .response_validator import AIResponseValidationError, AIResponseValidator, GroundingValidationError
@@ -99,6 +100,13 @@ class AIOrchestrator:
             response = self.provider.generate(request)
             validated = self.response_validator.validate(response, context)
         except GroundingValidationError:
+            emit_ai_diagnostic(
+                "ai_validation_error",
+                correlation_id=request_id,
+                provider=self.provider.provider_name(),
+                model=self.provider.model_name(),
+                error_category="grounding_failed",
+            )
             return AIOrchestrationResult(
                 request_id=request_id,
                 flow_type=source.flow_type,
@@ -111,6 +119,13 @@ class AIOrchestrator:
             )
         except AIResponseValidationError:
             normalized = AIProviderInvalidResponse("AI provider returned an invalid structured response.")
+            emit_ai_diagnostic(
+                "ai_validation_error",
+                correlation_id=request_id,
+                provider=self.provider.provider_name(),
+                model=self.provider.model_name(),
+                error_category="response_validation_failed",
+            )
             return AIOrchestrationResult(
                 request_id=request_id,
                 flow_type=source.flow_type,
@@ -123,6 +138,13 @@ class AIOrchestrator:
             )
         except Exception as error:
             normalized = normalize_provider_error(error)
+            emit_ai_diagnostic(
+                "ai_orchestrator_fallback",
+                correlation_id=request_id,
+                provider=self.provider.provider_name(),
+                model=self.provider.model_name(),
+                error_category=normalized.code,
+            )
             return AIOrchestrationResult(
                 request_id=request_id,
                 flow_type=source.flow_type,

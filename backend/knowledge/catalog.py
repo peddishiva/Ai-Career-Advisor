@@ -128,12 +128,17 @@ def _skill_item(
 
 
 def _role_item(index: int, title: str, definition: Dict[str, object]) -> KnowledgeItem:
+    raw_required = definition.get("required_skills")
+    raw_preferred = definition.get("preferred_skills")
+    required_skills = list(raw_required) if isinstance(raw_required, (list, tuple)) else []
+    preferred_skills = list(raw_preferred) if isinstance(raw_preferred, (list, tuple)) else []
     configured_skills = [
-        get_canonical_skill(value)
-        for value in definition.get("required_skills", []) + definition.get("preferred_skills", [])
-        if get_canonical_skill(value) in get_all_canonical_skills()
+        get_canonical_skill(str(value))
+        for value in [*required_skills, *preferred_skills]
+        if get_canonical_skill(str(value)) in get_all_canonical_skills()
     ]
-    experience_keywords = definition.get("experience_keywords", [])
+    raw_exp_kw = definition.get("experience_keywords")
+    experience_keywords = [str(kw) for kw in raw_exp_kw] if isinstance(raw_exp_kw, (list, tuple)) else []
     return KnowledgeItem(
         knowledge_id=f"ROLE-{title.upper().replace(' ', '-').replace('/', '-')}-{index:03d}",
         title=title,

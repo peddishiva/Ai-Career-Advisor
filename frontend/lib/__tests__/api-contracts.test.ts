@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AI_API_TIMEOUT_MS,
   ApiConfigError,
+  RequestCancelledError,
+  RequestTimeoutError,
+  STANDARD_API_TIMEOUT_MS,
   extractApiErrorMessage,
+  fetchWithTimeout,
   resolveApiBaseUrl,
 } from '../api/api-config';
 import {
@@ -406,5 +411,49 @@ test('resolveResumeLabel displays filename when available and falls back safely'
     'Resume abcdef12…'
   );
   assert.equal(resolveResumeLabel(null, resumes), 'No resume linked');
+});
+
+test('timeout presets align with Render cold start and backend AI retry budget', () => {
+  assert.ok(STANDARD_API_TIMEOUT_MS >= 60_000);
+  // Backend total_timeout_seconds ceiling = 50s across retries;
+  // 90s covers either 35-40s cold start + 50s bounded backend retry,
+  // or 60s cold start + 25s single Gemini attempt.
+  assert.ok(AI_API_TIMEOUT_MS >= 50_000 + 35_000);
+  assert.ok(AI_API_TIMEOUT_MS >= 60_000 + 25_000);
+  assert.ok(AI_API_TIMEOUT_MS >= STANDARD_API_TIMEOUT_MS);
+});
+
+test('fetchWithTimeout resolves, times out, and respects external cancellation', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () => new Response('ok', { status: 200 })) as typeof fetch;
+    const okRes = await fetchWithTimeout('https://example.invalid/ping', { timeoutMs: 200 });
+    assert.equal(okRes.status, 200);
+
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        });
+      })) as typeof fetch;
+
+    await assert.rejects(
+      () => fetchWithTimeout('https://example.invalid/slow', { timeoutMs: 25 }),
+      (err: unknown) =>
+        err instanceof RequestTimeoutError &&
+        err.status === 504 &&
+        err.message.includes('preserved')
+    );
+
+    const external = new AbortController();
+    const pending = fetchWithTimeout('https://example.invalid/cancel', {
+      timeoutMs: 5_000,
+      signal: external.signal,
+    });
+    external.abort();
+    await assert.rejects(() => pending, RequestCancelledError);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 

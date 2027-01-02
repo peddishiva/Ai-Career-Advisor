@@ -46,11 +46,11 @@ export function SiteHeader() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/80 bg-background/90 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center gap-8">
+      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6 lg:gap-6 lg:px-8">
+        <div className="flex min-w-0 items-center gap-4 lg:gap-8">
           <BrandWordmark href="/" />
 
-          <nav aria-label="Primary navigation" className="hidden items-center gap-1 md:flex">
+          <nav aria-label="Primary navigation" className="hidden items-center gap-1 lg:flex">
             {NAV_ITEMS.map((item) => {
               const isActive =
                 pathname === item.href ||
@@ -104,7 +104,7 @@ export function SiteHeader() {
             aria-expanded={mobileOpen}
             aria-controls="mobile-site-nav"
             aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
           >
             {mobileOpen ? (
               <X className="h-5 w-5" aria-hidden="true" />
@@ -118,7 +118,7 @@ export function SiteHeader() {
       {mobileOpen && (
         <div
           id="mobile-site-nav"
-          className="border-t border-border bg-background px-4 pb-6 pt-3 md:hidden"
+          className="border-t border-border bg-background px-4 pb-6 pt-3 lg:hidden"
         >
           <nav aria-label="Mobile navigation" className="flex flex-col space-y-1">
             {NAV_ITEMS.map((item) => {

@@ -25,6 +25,38 @@ def load_allow_private_network_cors() -> bool:
     return not is_deployed_environment()
 
 
+def load_hsts_header_value() -> str | None:
+    """Return conservative HSTS header only for deployed HTTPS environments.
+
+    Never applies in local development, and intentionally omits includeSubDomains
+    and preload until domain ownership across all subdomains is explicitly verified.
+    """
+    if not is_deployed_environment():
+        return None
+    raw_max_age = os.getenv("HSTS_MAX_AGE_SECONDS", "31536000").strip()
+    try:
+        max_age = int(raw_max_age)
+    except ValueError:
+        max_age = 31536000
+    if max_age <= 0:
+        return None
+    return f"max-age={max_age}"
+
+
+def load_api_docs_enabled() -> bool:
+    """Disable /docs, /redoc, and /openapi.json in production by default."""
+    raw_value = os.getenv("ENABLE_API_DOCS")
+    if raw_value is not None and raw_value.strip():
+        return raw_value.strip().lower() in {"1", "true", "yes", "on"}
+    app_env = (
+        os.getenv("APP_ENV")
+        or os.getenv("ENVIRONMENT")
+        or os.getenv("ENV")
+        or "development"
+    ).strip().lower()
+    return app_env not in {"production", "prod"}
+
+
 def load_cors_origins() -> list[str]:
     """Load an explicit allowlist; never combine credentials with wildcard CORS."""
     raw_value = os.getenv("CORS_ALLOWED_ORIGINS", ",".join(DEFAULT_CORS_ORIGINS))

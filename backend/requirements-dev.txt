@@ -1,0 +1,3 @@
+# Test and local verification dependencies only (not installed in production Docker image)
+-r requirements.txt
+httpx2>=2.18,<3

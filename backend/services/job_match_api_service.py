@@ -165,7 +165,7 @@ class JobMatchAPIService:
                 "Please paste a job description or upload a JD document.",
             )
 
-        if has_text:
+        if has_text and job_description_text is not None:
             try:
                 ensure_text_size(job_description_text, MAX_JOB_DESCRIPTION_FILE_SIZE_BYTES)
             except UploadTooLargeError as exc:

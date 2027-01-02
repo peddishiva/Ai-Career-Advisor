@@ -15,7 +15,12 @@ load_dotenv(backend_dir / ".env")
 load_dotenv(backend_dir.parent / ".env")
 
 from config.database_config import is_deployed_environment
-from config.security_config import load_allow_private_network_cors, load_cors_origins
+from config.security_config import (
+    load_allow_private_network_cors,
+    load_api_docs_enabled,
+    load_cors_origins,
+    load_hsts_header_value,
+)
 from services.jdxr_retention_service import cleanup_jdxr_storage
 from api.v1.router import router as api_v1_router
 from routes.upload import router as upload_router
@@ -25,10 +30,14 @@ from routes.job_match import router as job_match_router
 from routes.jdxr import router as jdxr_router
 
 # Create FastAPI app
+_api_docs_enabled = load_api_docs_enabled()
 app = FastAPI(
     title="AI Career Advisor API",
     description="Backend API for resume analysis and career recommendations",
-    version="1.0.0"
+    version="1.0.0",
+    docs_url="/docs" if _api_docs_enabled else None,
+    redoc_url="/redoc" if _api_docs_enabled else None,
+    openapi_url="/openapi.json" if _api_docs_enabled else None,
 )
 
 # Configure CORS from an explicit deployment allowlist.
@@ -63,6 +72,10 @@ async def mark_legacy_api_responses(request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
+    hsts_header = load_hsts_header_value()
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    if hsts_header and (request.url.scheme == "https" or forwarded_proto == "https"):
+        response.headers.setdefault("Strict-Transport-Security", hsts_header)
     path = request.url.path
     if path.startswith("/api/") and not path.startswith("/api/v1/"):
         response.headers["Deprecation"] = "true"

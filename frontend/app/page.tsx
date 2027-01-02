@@ -20,8 +20,14 @@ import { SiteHeader } from '@/components/layout/SiteHeader';
 import { SiteFooter } from '@/components/layout/SiteFooter';
 import { ProductPreview } from '@/components/landing/ProductPreview';
 import { useAuth } from '@/lib/auth/auth-context';
-import { authenticatedApiRequest } from '@/lib/api/api-client';
-import { extractApiErrorMessage, resolveApiBaseUrl } from '@/lib/api/api-config';
+import { ApiError, authenticatedApiRequest } from '@/lib/api/api-client';
+import {
+  RequestCancelledError,
+  STANDARD_API_TIMEOUT_MS,
+  extractApiErrorMessage,
+  fetchWithTimeout,
+  resolveApiBaseUrl,
+} from '@/lib/api/api-config';
 import {
   unwrapAnonymousUpload,
   unwrapAuthenticatedUpload,
@@ -129,8 +135,19 @@ export default function HomePage() {
     maxSize: MAX_FILE_SIZE,
   });
 
+  const uploadControllerRef = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      uploadControllerRef.current?.abort();
+    };
+  }, []);
+
   const handleUpload = async () => {
     if (!file || isUploading) return;
+    uploadControllerRef.current?.abort();
+    const controller = new AbortController();
+    uploadControllerRef.current = controller;
 
     setIsUploading(true);
     setUploadError(null);
@@ -145,6 +162,8 @@ export default function HomePage() {
           {
             method: 'POST',
             body: formData,
+            timeoutMs: STANDARD_API_TIMEOUT_MS,
+            signal: controller.signal,
           }
         );
 
@@ -160,9 +179,11 @@ export default function HomePage() {
         }
       } else {
         const apiUrl = resolveApiBaseUrl();
-        const response = await fetch(`${apiUrl}/api/upload`, {
+        const response = await fetchWithTimeout(`${apiUrl}/api/upload`, {
           method: 'POST',
           body: formData,
+          timeoutMs: STANDARD_API_TIMEOUT_MS,
+          signal: controller.signal,
         });
 
         const payload = await response.json().catch(() => null);
@@ -197,6 +218,8 @@ export default function HomePage() {
         }
       }
 
+      if (controller.signal.aborted) return;
+
       toast({
         title: 'Resume analyzed',
         description: user
@@ -206,6 +229,13 @@ export default function HomePage() {
 
       router.push('/analysis');
     } catch (error) {
+      if (
+        error instanceof RequestCancelledError ||
+        (error instanceof ApiError && error.status === 499) ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       const message =
         error instanceof Error
           ? error.message
@@ -217,7 +247,10 @@ export default function HomePage() {
         variant: 'destructive',
       });
     } finally {
-      setIsUploading(false);
+      if (uploadControllerRef.current === controller) {
+        uploadControllerRef.current = null;
+        setIsUploading(false);
+      }
     }
   };
 

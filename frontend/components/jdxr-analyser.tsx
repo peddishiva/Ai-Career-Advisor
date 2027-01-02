@@ -13,7 +13,14 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { StatusBanner } from '@/components/ui/status-banner';
 import { JobMatchResults, type JobMatchAnalysis } from '@/components/job-match-panel';
-import { extractApiErrorMessage, resolveApiBaseUrl } from '@/lib/api/api-config';
+import {
+  AI_API_TIMEOUT_MS,
+  RequestCancelledError,
+  STANDARD_API_TIMEOUT_MS,
+  extractApiErrorMessage,
+  fetchWithTimeout,
+  resolveApiBaseUrl,
+} from '@/lib/api/api-config';
 import {
   buildJdxrEndpoints,
   extractJdxrSessionId,
@@ -77,9 +84,36 @@ export function JDxRAnalyser() {
     };
   }, []);
 
-  async function ensureSession(apiUrl: string): Promise<string> {
+  const activeControllersRef = React.useRef<Set<AbortController>>(new Set());
+
+  const createController = React.useCallback(() => {
+    const controller = new AbortController();
+    activeControllersRef.current.add(controller);
+    return controller;
+  }, []);
+
+  const releaseController = React.useCallback((controller: AbortController) => {
+    activeControllersRef.current.delete(controller);
+  }, []);
+
+  const abortAllRequests = React.useCallback(() => {
+    activeControllersRef.current.forEach((ctrl) => ctrl.abort());
+    activeControllersRef.current.clear();
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      abortAllRequests();
+    };
+  }, [abortAllRequests]);
+
+  async function ensureSession(apiUrl: string, signal: AbortSignal): Promise<string> {
     if (sessionId) return sessionId;
-    const response = await fetch(`${apiUrl}/api/jdxr/session`, { method: 'POST' });
+    const response = await fetchWithTimeout(`${apiUrl}/api/jdxr/session`, {
+      method: 'POST',
+      timeoutMs: STANDARD_API_TIMEOUT_MS,
+      signal,
+    });
     const data = await response.json().catch(() => null);
     if (!response.ok) {
       throw new Error(
@@ -91,8 +125,10 @@ export function JDxRAnalyser() {
     }
     const id = extractJdxrSessionId(data);
     if (!id) throw new Error('Invalid JDxR session response.');
-    setSessionId(id);
-    if (typeof window !== 'undefined') {
+    if (!signal.aborted) {
+      setSessionId(id);
+    }
+    if (typeof window !== 'undefined' && !signal.aborted) {
       localStorage.setItem('jdxrSessionId', id);
     }
     return id;
@@ -141,27 +177,32 @@ export function JDxRAnalyser() {
       return;
     }
 
+    const controller = createController();
     setIsProcessing(true);
     try {
       const apiUrl = resolveApiBaseUrl();
-      const id = await ensureSession(apiUrl);
+      const id = await ensureSession(apiUrl, controller.signal);
       const endpoints = buildJdxrEndpoints(apiUrl, id);
 
       let response: Response;
       if (jdMode === 'paste') {
-        response = await fetch(endpoints.jd, {
+        response = await fetchWithTimeout(endpoints.jd, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ job_description: jdText.trim() }),
+          timeoutMs: STANDARD_API_TIMEOUT_MS,
+          signal: controller.signal,
         });
       } else {
         const formData = new FormData();
         if (jdFile) {
           formData.append('file', jdFile);
         }
-        response = await fetch(endpoints.jd, {
+        response = await fetchWithTimeout(endpoints.jd, {
           method: 'POST',
           body: formData,
+          timeoutMs: STANDARD_API_TIMEOUT_MS,
+          signal: controller.signal,
         });
       }
 
@@ -170,11 +211,17 @@ export function JDxRAnalyser() {
         throw new Error(extractApiErrorMessage(err, 'Failed to process job description.'));
       }
 
-      setStep(2);
+      if (!controller.signal.aborted) {
+        setStep(2);
+      }
     } catch (err) {
+      if (err instanceof RequestCancelledError || controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : 'Unable to upload job description.');
     } finally {
-      setIsProcessing(false);
+      releaseController(controller);
+      if (!controller.signal.aborted) {
+        setIsProcessing(false);
+      }
     }
   }
 
@@ -187,18 +234,21 @@ export function JDxRAnalyser() {
       return;
     }
 
+    const controller = createController();
     setIsProcessing(true);
     try {
       const apiUrl = resolveApiBaseUrl();
-      const id = await ensureSession(apiUrl);
+      const id = await ensureSession(apiUrl, controller.signal);
       const endpoints = buildJdxrEndpoints(apiUrl, id);
 
       const uploadForm = new FormData();
       uploadForm.append('file', resumeFile);
 
-      const uploadRes = await fetch(endpoints.resume, {
+      const uploadRes = await fetchWithTimeout(endpoints.resume, {
         method: 'POST',
         body: uploadForm,
+        timeoutMs: STANDARD_API_TIMEOUT_MS,
+        signal: controller.signal,
       });
 
       if (!uploadRes.ok) {
@@ -208,8 +258,10 @@ export function JDxRAnalyser() {
         );
       }
 
-      const analyzeRes = await fetch(endpoints.analyze, {
+      const analyzeRes = await fetchWithTimeout(endpoints.analyze, {
         method: 'POST',
+        timeoutMs: STANDARD_API_TIMEOUT_MS,
+        signal: controller.signal,
       });
 
       if (!analyzeRes.ok) {
@@ -221,32 +273,41 @@ export function JDxRAnalyser() {
 
       const resultPayload = await analyzeRes.json();
       const normalized = normalizeJdxrAnalyzeResponse(resultPayload);
-      setAnalysisResult(normalized);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('jdxrResult', JSON.stringify(normalized));
+      if (!controller.signal.aborted) {
+        setAnalysisResult(normalized);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('jdxrResult', JSON.stringify(normalized));
+        }
+        setExplainResult(null);
+        setImproveResult(null);
+        setStep(3);
       }
-      setExplainResult(null);
-      setImproveResult(null);
-      setStep(3);
     } catch (err) {
+      if (err instanceof RequestCancelledError || controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : 'Unable to complete JDxR comparison.');
     } finally {
-      setIsProcessing(false);
+      releaseController(controller);
+      if (!controller.signal.aborted) {
+        setIsProcessing(false);
+      }
     }
   }
 
   async function handleRequestExplanation() {
     if (!sessionId || explainLoading) return;
+    const controller = createController();
     setExplainLoading(true);
     setExplainError(null);
 
     try {
       const apiUrl = resolveApiBaseUrl();
       const endpoints = buildJdxrEndpoints(apiUrl, sessionId);
-      const response = await fetch(endpoints.ai, {
+      const response = await fetchWithTimeout(endpoints.ai, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ task: 'jdxr_match_explanation' }),
+        timeoutMs: AI_API_TIMEOUT_MS,
+        signal: controller.signal,
       });
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
@@ -254,24 +315,33 @@ export function JDxRAnalyser() {
           extractApiErrorMessage(payload, 'AI explanation is currently unavailable.')
         );
       }
-      setExplainResult(normalizeAiGuidanceResponse(payload));
+      if (!controller.signal.aborted) {
+        setExplainResult(normalizeAiGuidanceResponse(payload));
+      }
     } catch (err) {
+      if (err instanceof RequestCancelledError || controller.signal.aborted) return;
       setExplainError(err instanceof Error ? err.message : 'Unable to fetch AI explanation.');
     } finally {
-      setExplainLoading(false);
+      releaseController(controller);
+      if (!controller.signal.aborted) {
+        setExplainLoading(false);
+      }
     }
   }
 
   async function handleRequestImprovements() {
     if (!sessionId || improveLoading) return;
+    const controller = createController();
     setImproveLoading(true);
     setImproveError(null);
 
     try {
       const apiUrl = resolveApiBaseUrl();
       const endpoints = buildJdxrEndpoints(apiUrl, sessionId);
-      const response = await fetch(endpoints.aiImprovements, {
+      const response = await fetchWithTimeout(endpoints.aiImprovements, {
         method: 'POST',
+        timeoutMs: AI_API_TIMEOUT_MS,
+        signal: controller.signal,
       });
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
@@ -279,15 +349,25 @@ export function JDxRAnalyser() {
           extractApiErrorMessage(payload, 'AI resume improvements are currently unavailable.')
         );
       }
-      setImproveResult(normalizeAiImprovementsResponse(payload));
+      if (!controller.signal.aborted) {
+        setImproveResult(normalizeAiImprovementsResponse(payload));
+      }
     } catch (err) {
+      if (err instanceof RequestCancelledError || controller.signal.aborted) return;
       setImproveError(err instanceof Error ? err.message : 'Unable to fetch AI improvements.');
     } finally {
-      setImproveLoading(false);
+      releaseController(controller);
+      if (!controller.signal.aborted) {
+        setImproveLoading(false);
+      }
     }
   }
 
   function handleReset() {
+    abortAllRequests();
+    setIsProcessing(false);
+    setExplainLoading(false);
+    setImproveLoading(false);
     setStep(1);
     setJdText('');
     setJdFile(null);
