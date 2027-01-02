@@ -24,7 +24,7 @@ import {
   AI_API_TIMEOUT_MS,
   RequestCancelledError,
   extractApiErrorMessage,
-  fetchWithTimeout,
+  fetchJsonWithTimeout,
   resolveApiBaseUrl,
 } from '@/lib/api/api-config';
 import {
@@ -222,7 +222,7 @@ export default function AnalysisPage() {
         }
         const apiUrl = resolveApiBaseUrl();
         const request = buildAnonymousAiGuidanceRequest(apiUrl, fileId);
-        const response = await fetchWithTimeout(request.url, {
+        const { response, data: payload } = await fetchJsonWithTimeout<unknown>(request.url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(request.body),
@@ -230,7 +230,6 @@ export default function AnalysisPage() {
           signal: controller.signal,
         });
 
-        const payload = await response.json().catch(() => null);
         if (!response.ok) {
           throw new Error(
             extractApiErrorMessage(payload, 'AI career guidance is currently unavailable.')
@@ -298,13 +297,12 @@ export default function AnalysisPage() {
         }
         const apiUrl = resolveApiBaseUrl();
         const url = buildAnonymousAiImprovementsUrl(apiUrl, fileId);
-        const response = await fetchWithTimeout(url, {
+        const { response, data: payload } = await fetchJsonWithTimeout<unknown>(url, {
           method: 'POST',
           timeoutMs: AI_API_TIMEOUT_MS,
           signal: controller.signal,
         });
 
-        const payload = await response.json().catch(() => null);
         if (!response.ok) {
           throw new Error(
             extractApiErrorMessage(

@@ -5,7 +5,7 @@ import {
   RequestTimeoutError,
   STANDARD_API_TIMEOUT_MS,
   extractApiErrorMessage,
-  fetchWithTimeout,
+  fetchJsonWithTimeout,
   resolveApiBaseUrl,
 } from '@/lib/api/api-config';
 
@@ -62,13 +62,16 @@ export async function authenticatedApiRequest<T>(
   }
 
   let response: Response;
+  let payload: unknown;
   try {
-    response = await fetchWithTimeout(`${apiUrl}${path}`, {
+    const result = await fetchJsonWithTimeout<unknown>(`${apiUrl}${path}`, {
       ...fetchInit,
       headers,
       signal: externalSignal,
       timeoutMs,
     });
+    response = result.response;
+    payload = result.data ?? {};
   } catch (err) {
     if (err instanceof RequestTimeoutError) {
       throw new ApiError(504, err.message);
@@ -81,8 +84,6 @@ export async function authenticatedApiRequest<T>(
       'Unable to reach the server. Please check your connection and try again.'
     );
   }
-
-  const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {
     if (response.status === 401) {

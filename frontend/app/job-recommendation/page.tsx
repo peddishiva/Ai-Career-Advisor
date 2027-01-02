@@ -29,7 +29,7 @@ import {
   AI_API_TIMEOUT_MS,
   RequestCancelledError,
   extractApiErrorMessage,
-  fetchWithTimeout,
+  fetchJsonWithTimeout,
   resolveApiBaseUrl,
 } from '@/lib/api/api-config';
 import {
@@ -170,22 +170,20 @@ function JobRecommendationsInner() {
 
     try {
       const apiUrl = resolveApiBaseUrl();
-      const response = await fetchWithTimeout(
+      const { response, data } = await fetchJsonWithTimeout<unknown>(
         `${apiUrl}/api/jobs/recommendations?query=${encodeURIComponent(trimmed)}`,
         { signal: controller.signal, timeoutMs: AI_API_TIMEOUT_MS }
       );
 
       if (!response.ok) {
-        const errPayload = await response.json().catch(() => null);
         throw new Error(
           extractApiErrorMessage(
-            errPayload,
+            data,
             'Could not load job recommendations from the backend API.'
           )
         );
       }
 
-      const data = await response.json();
       if (!controller.signal.aborted) {
         setJobs(normalizeJobs(data));
       }
@@ -212,22 +210,20 @@ function JobRecommendationsInner() {
     async function loadInitialJobs() {
       try {
         const apiUrl = resolveApiBaseUrl();
-        const response = await fetchWithTimeout(
+        const { response, data } = await fetchJsonWithTimeout<unknown>(
           `${apiUrl}/api/jobs/recommendations?query=${encodeURIComponent(trimmed)}`,
           { signal: controller.signal, timeoutMs: AI_API_TIMEOUT_MS }
         );
 
         if (!response.ok) {
-          const errPayload = await response.json().catch(() => null);
           throw new Error(
             extractApiErrorMessage(
-              errPayload,
+              data,
               'Could not load job recommendations from the backend API.'
             )
           );
         }
 
-        const data = await response.json();
         if (!controller.signal.aborted) {
           setActiveQuery(trimmed);
           setError(null);

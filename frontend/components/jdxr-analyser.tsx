@@ -18,7 +18,7 @@ import {
   RequestCancelledError,
   STANDARD_API_TIMEOUT_MS,
   extractApiErrorMessage,
-  fetchWithTimeout,
+  fetchJsonWithTimeout,
   resolveApiBaseUrl,
 } from '@/lib/api/api-config';
 import {
@@ -109,12 +109,11 @@ export function JDxRAnalyser() {
 
   async function ensureSession(apiUrl: string, signal: AbortSignal): Promise<string> {
     if (sessionId) return sessionId;
-    const response = await fetchWithTimeout(`${apiUrl}/api/jdxr/session`, {
+    const { response, data } = await fetchJsonWithTimeout<unknown>(`${apiUrl}/api/jdxr/session`, {
       method: 'POST',
       timeoutMs: STANDARD_API_TIMEOUT_MS,
       signal,
     });
-    const data = await response.json().catch(() => null);
     if (!response.ok) {
       throw new Error(
         extractApiErrorMessage(
@@ -185,30 +184,34 @@ export function JDxRAnalyser() {
       const endpoints = buildJdxrEndpoints(apiUrl, id);
 
       let response: Response;
+      let errData: unknown;
       if (jdMode === 'paste') {
-        response = await fetchWithTimeout(endpoints.jd, {
+        const res = await fetchJsonWithTimeout<unknown>(endpoints.jd, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ job_description: jdText.trim() }),
           timeoutMs: STANDARD_API_TIMEOUT_MS,
           signal: controller.signal,
         });
+        response = res.response;
+        errData = res.data;
       } else {
         const formData = new FormData();
         if (jdFile) {
           formData.append('file', jdFile);
         }
-        response = await fetchWithTimeout(endpoints.jd, {
+        const res = await fetchJsonWithTimeout<unknown>(endpoints.jd, {
           method: 'POST',
           body: formData,
           timeoutMs: STANDARD_API_TIMEOUT_MS,
           signal: controller.signal,
         });
+        response = res.response;
+        errData = res.data;
       }
 
       if (!response.ok) {
-        const err = await response.json().catch(() => null);
-        throw new Error(extractApiErrorMessage(err, 'Failed to process job description.'));
+        throw new Error(extractApiErrorMessage(errData, 'Failed to process job description.'));
       }
 
       if (!controller.signal.aborted) {
@@ -244,34 +247,37 @@ export function JDxRAnalyser() {
       const uploadForm = new FormData();
       uploadForm.append('file', resumeFile);
 
-      const uploadRes = await fetchWithTimeout(endpoints.resume, {
-        method: 'POST',
-        body: uploadForm,
-        timeoutMs: STANDARD_API_TIMEOUT_MS,
-        signal: controller.signal,
-      });
+      const { response: uploadRes, data: uploadErr } = await fetchJsonWithTimeout<unknown>(
+        endpoints.resume,
+        {
+          method: 'POST',
+          body: uploadForm,
+          timeoutMs: STANDARD_API_TIMEOUT_MS,
+          signal: controller.signal,
+        }
+      );
 
       if (!uploadRes.ok) {
-        const err = await uploadRes.json().catch(() => null);
         throw new Error(
-          extractApiErrorMessage(err, 'Failed to upload resume for comparison.')
+          extractApiErrorMessage(uploadErr, 'Failed to upload resume for comparison.')
         );
       }
 
-      const analyzeRes = await fetchWithTimeout(endpoints.analyze, {
-        method: 'POST',
-        timeoutMs: STANDARD_API_TIMEOUT_MS,
-        signal: controller.signal,
-      });
+      const { response: analyzeRes, data: resultPayload } = await fetchJsonWithTimeout<unknown>(
+        endpoints.analyze,
+        {
+          method: 'POST',
+          timeoutMs: STANDARD_API_TIMEOUT_MS,
+          signal: controller.signal,
+        }
+      );
 
       if (!analyzeRes.ok) {
-        const err = await analyzeRes.json().catch(() => null);
         throw new Error(
-          extractApiErrorMessage(err, 'Failed to run deterministic JDxR analysis.')
+          extractApiErrorMessage(resultPayload, 'Failed to run deterministic JDxR analysis.')
         );
       }
 
-      const resultPayload = await analyzeRes.json();
       const normalized = normalizeJdxrAnalyzeResponse(resultPayload);
       if (!controller.signal.aborted) {
         setAnalysisResult(normalized);
@@ -302,14 +308,13 @@ export function JDxRAnalyser() {
     try {
       const apiUrl = resolveApiBaseUrl();
       const endpoints = buildJdxrEndpoints(apiUrl, sessionId);
-      const response = await fetchWithTimeout(endpoints.ai, {
+      const { response, data: payload } = await fetchJsonWithTimeout<unknown>(endpoints.ai, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ task: 'jdxr_match_explanation' }),
         timeoutMs: AI_API_TIMEOUT_MS,
         signal: controller.signal,
       });
-      const payload = await response.json().catch(() => null);
       if (!response.ok) {
         throw new Error(
           extractApiErrorMessage(payload, 'AI explanation is currently unavailable.')
@@ -338,12 +343,14 @@ export function JDxRAnalyser() {
     try {
       const apiUrl = resolveApiBaseUrl();
       const endpoints = buildJdxrEndpoints(apiUrl, sessionId);
-      const response = await fetchWithTimeout(endpoints.aiImprovements, {
-        method: 'POST',
-        timeoutMs: AI_API_TIMEOUT_MS,
-        signal: controller.signal,
-      });
-      const payload = await response.json().catch(() => null);
+      const { response, data: payload } = await fetchJsonWithTimeout<unknown>(
+        endpoints.aiImprovements,
+        {
+          method: 'POST',
+          timeoutMs: AI_API_TIMEOUT_MS,
+          signal: controller.signal,
+        }
+      );
       if (!response.ok) {
         throw new Error(
           extractApiErrorMessage(payload, 'AI resume improvements are currently unavailable.')

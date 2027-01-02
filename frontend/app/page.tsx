@@ -25,7 +25,7 @@ import {
   RequestCancelledError,
   STANDARD_API_TIMEOUT_MS,
   extractApiErrorMessage,
-  fetchWithTimeout,
+  fetchJsonWithTimeout,
   resolveApiBaseUrl,
 } from '@/lib/api/api-config';
 import {
@@ -179,14 +179,16 @@ export default function HomePage() {
         }
       } else {
         const apiUrl = resolveApiBaseUrl();
-        const response = await fetchWithTimeout(`${apiUrl}/api/upload`, {
-          method: 'POST',
-          body: formData,
-          timeoutMs: STANDARD_API_TIMEOUT_MS,
-          signal: controller.signal,
-        });
+        const { response, data: payload } = await fetchJsonWithTimeout<AnonymousUploadResponse>(
+          `${apiUrl}/api/upload`,
+          {
+            method: 'POST',
+            body: formData,
+            timeoutMs: STANDARD_API_TIMEOUT_MS,
+            signal: controller.signal,
+          }
+        );
 
-        const payload = await response.json().catch(() => null);
         if (!response.ok) {
           throw new Error(
             extractApiErrorMessage(

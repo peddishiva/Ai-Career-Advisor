@@ -7,6 +7,7 @@ import {
   RequestTimeoutError,
   STANDARD_API_TIMEOUT_MS,
   extractApiErrorMessage,
+  fetchJsonWithTimeout,
   fetchWithTimeout,
   resolveApiBaseUrl,
 } from '../api/api-config';
@@ -429,6 +430,7 @@ test('fetchWithTimeout resolves, times out, and respects external cancellation',
     globalThis.fetch = (async () => new Response('ok', { status: 200 })) as typeof fetch;
     const okRes = await fetchWithTimeout('https://example.invalid/ping', { timeoutMs: 200 });
     assert.equal(okRes.status, 200);
+    assert.equal(await okRes.text(), 'ok');
 
     globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
@@ -452,6 +454,76 @@ test('fetchWithTimeout resolves, times out, and respects external cancellation',
     });
     external.abort();
     await assert.rejects(() => pending, RequestCancelledError);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('fetchWithTimeout and fetchJsonWithTimeout guard stalled and cancelled response bodies', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    // 1. Headers resolve immediately, body stalls past timeout -> must throw RequestTimeoutError & cancel stream
+    let cancelled = false;
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream({
+          start() {
+            // Never enqueues or closes within test deadline
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    const stalledRes = await fetchWithTimeout('https://example.invalid/stalled-body', {
+      timeoutMs: 30,
+    });
+    await assert.rejects(() => stalledRes.json(), RequestTimeoutError);
+    assert.equal(cancelled, true);
+
+    // 2. fetchJsonWithTimeout must NOT swallow timeout on stalled body
+    cancelled = false;
+    await assert.rejects(
+      () => fetchJsonWithTimeout('https://example.invalid/stalled-json', { timeoutMs: 30 }),
+      RequestTimeoutError
+    );
+    assert.equal(cancelled, true);
+
+    // 3. External cancellation while body is stalled must throw RequestCancelledError
+    cancelled = false;
+    const controller = new AbortController();
+    const bodyPromise = fetchJsonWithTimeout('https://example.invalid/cancel-body', {
+      timeoutMs: 5_000,
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 20);
+    await assert.rejects(() => bodyPromise, RequestCancelledError);
+    assert.equal(cancelled, true);
+
+    // 4. Valid JSON parses and malformed/empty bodies return null
+    globalThis.fetch = (async () =>
+      new Response('{"ok":true}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+    const okJson = await fetchJsonWithTimeout<{ ok: boolean }>('https://example.invalid/ok', {
+      timeoutMs: 200,
+    });
+    assert.deepEqual(okJson.data, { ok: true });
+
+    globalThis.fetch = (async () =>
+      new Response('{not-json', { status: 200 })) as typeof fetch;
+    const badJson = await fetchJsonWithTimeout('https://example.invalid/bad', { timeoutMs: 200 });
+    assert.equal(badJson.data, null);
+
+    globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
+    const emptyRes = await fetchJsonWithTimeout('https://example.invalid/empty', {
+      timeoutMs: 200,
+    });
+    assert.equal(emptyRes.data, null);
+    assert.equal(emptyRes.response.status, 204);
   } finally {
     globalThis.fetch = originalFetch;
   }

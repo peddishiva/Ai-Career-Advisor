@@ -1,7 +1,10 @@
 """Provider abstraction, Gemini adapter, and deterministic test provider."""
 
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import json
 import logging
+import math
 import os
 import time
 from typing import Any, Callable, Dict, Optional, Protocol, Tuple, runtime_checkable
@@ -18,6 +21,7 @@ from config.ai_config import (
 
 MAX_RETRY_BACKOFF_SECONDS = 2.0
 MIN_RETRY_REMAINING_SECONDS = 5.0
+MAX_PROVIDER_RESPONSE_BYTES = 1_048_576
 logger = logging.getLogger("ai_career_advisor.ai")
 
 from .contracts import AIAction, AIInsight, AIRequest, AIResponse, AIResponseStatus, AITaskType
@@ -94,16 +98,127 @@ def emit_ai_diagnostic(
     logger.log(level, "%s", json.dumps(record, sort_keys=True, separators=(",", ":")))
 
 
-def _retry_delay_from_response(response: Any, attempt: int) -> float:
-    default_delay = min(0.5 * (2 ** attempt), MAX_RETRY_BACKOFF_SECONDS)
+def _get_header_case_insensitive(response: Any, name: str) -> Optional[str]:
     headers = getattr(response, "headers", None)
-    retry_after = headers.get("Retry-After") if headers is not None and (isinstance(headers, dict) or hasattr(headers, "get")) else None
-    if retry_after:
-        try:
-            return min(max(float(retry_after), 0.0), MAX_RETRY_BACKOFF_SECONDS)
-        except (TypeError, ValueError):
-            pass
-    return default_delay
+    if headers is None:
+        return None
+    target = name.casefold()
+    if isinstance(headers, dict):
+        for k, v in headers.items():
+            if isinstance(k, str) and k.casefold() == target and v is not None:
+                return str(v).strip()
+        return None
+    if hasattr(headers, "get"):
+        val = headers.get(name)
+        if val is not None:
+            return str(val).strip()
+    return None
+
+
+def _parse_retry_after_seconds(raw_value: Optional[str]) -> Optional[float]:
+    """Parse RFC 9110 Retry-After (delay-seconds or HTTP-date) without shortening valid delays."""
+    if not raw_value:
+        return None
+    text = raw_value.strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = None
+    if seconds is not None:
+        if not math.isfinite(seconds):
+            return None
+        return max(seconds, 0.0)
+    try:
+        retry_dt = parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if retry_dt.tzinfo is None:
+        retry_dt = retry_dt.replace(tzinfo=timezone.utc)
+    delta = (retry_dt - datetime.now(timezone.utc)).total_seconds()
+    return max(delta, 0.0)
+
+
+def _retry_delay_from_response(response: Any, attempt: int) -> float:
+    """Return provider Retry-After delay unmodified, or capped backoff if absent/invalid."""
+    parsed = _parse_retry_after_seconds(_get_header_case_insensitive(response, "Retry-After"))
+    if parsed is not None:
+        return parsed
+    return min(0.5 * (2 ** attempt), MAX_RETRY_BACKOFF_SECONDS)
+
+
+def _tighten_response_socket_timeout(response: Any, remaining_seconds: float) -> None:
+    """Best-effort tighten underlying socket read timeout for real requests/urllib3 streams."""
+    timeout_val = max(0.05, remaining_seconds)
+    try:
+        raw = getattr(response, "raw", None)
+        fp = getattr(raw, "_fp", None)
+        inner = getattr(fp, "fp", None)
+        sock = getattr(getattr(inner, "raw", None), "_sock", None) or getattr(inner, "_sock", None)
+        if sock is not None and hasattr(sock, "settimeout"):
+            sock.settimeout(timeout_val)
+    except Exception:
+        pass
+
+
+def _consume_response_with_deadline(response: Any, deadline: float, max_bytes: int = MAX_PROVIDER_RESPONSE_BYTES) -> None:
+    """Fully read a streaming requests.Response body while strictly honoring deadline."""
+    if not isinstance(response, requests.Response):
+        if time.monotonic() >= deadline:
+            raise AIProviderTimeout("AI provider exceeded total timeout deadline.")
+        return
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AIProviderTimeout("AI provider exceeded total timeout deadline.")
+        _tighten_response_socket_timeout(response, remaining)
+        raw_stream = getattr(response, "raw", None)
+        read1 = getattr(raw_stream, "read1", None)
+        if callable(read1):
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AIProviderTimeout("AI provider exceeded total timeout deadline.")
+                _tighten_response_socket_timeout(response, remaining)
+                raw_chunk = read1(8192, decode_content=True)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AIProviderTimeout("AI provider exceeded total timeout deadline.")
+                if not isinstance(raw_chunk, (bytes, bytearray)) or not raw_chunk:
+                    break
+                chunk_bytes = bytes(raw_chunk)
+                total_bytes += len(chunk_bytes)
+                if total_bytes > max_bytes:
+                    raise AIProviderInvalidResponse("AI provider response exceeded size limit.")
+                chunks.append(chunk_bytes)
+        else:
+            for chunk in response.iter_content(chunk_size=1):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AIProviderTimeout("AI provider exceeded total timeout deadline.")
+                if not chunk:
+                    continue
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise AIProviderInvalidResponse("AI provider response exceeded size limit.")
+                chunks.append(chunk)
+                _tighten_response_socket_timeout(response, remaining)
+        if time.monotonic() >= deadline:
+            raise AIProviderTimeout("AI provider exceeded total timeout deadline.")
+        response._content = b"".join(chunks)
+        response._content_consumed = True
+    except (requests.Timeout, TimeoutError) as error:
+        raise AIProviderTimeout("AI provider exceeded total timeout deadline.") from error
+    except Exception as error:
+        if type(error).__name__ in {"ReadTimeoutError", "TimeoutError"}:
+            raise AIProviderTimeout("AI provider exceeded total timeout deadline.") from error
+        raise
+    finally:
+        response.close()
 
 
 def classify_gemini_http_error(status_code: int, response: Any) -> Tuple[str, Optional[str], bool]:
@@ -249,10 +364,28 @@ def post_gemini_generate_content(
 
     for attempt in range(retry_limit + 1):
         started = time.monotonic()
-        remaining = max(0.1, deadline - started)
+        remaining = deadline - started
+        if remaining <= 0:
+            emit_ai_diagnostic(
+                "ai_provider_error",
+                correlation_id=correlation_id,
+                provider=config.provider_name,
+                model=config.model_name,
+                duration_ms=0.0,
+                attempt=attempt + 1,
+                error_category="timeout",
+                timeout_type="total_deadline",
+            )
+            raise AIProviderTimeout("AI provider exceeded total timeout deadline.")
         attempt_timeout = (min(connect_timeout, remaining), min(read_timeout, remaining))
         try:
-            response = do_post(url, headers=headers, json=payload, timeout=attempt_timeout)
+            response = do_post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=attempt_timeout,
+                stream=True,
+            )
         except requests.ConnectTimeout as error:
             emit_ai_diagnostic(
                 "ai_provider_error",
@@ -328,6 +461,52 @@ def post_gemini_generate_content(
             )
             raise AIProviderUnavailable("AI provider request failed.") from error
 
+        # Enforce end-to-end deadline across connection, body reading, and retry delays.
+        try:
+            _consume_response_with_deadline(response, deadline)
+        except AIProviderTimeout:
+            close_fn = getattr(response, "close", None)
+            if callable(close_fn):
+                close_fn()
+            emit_ai_diagnostic(
+                "ai_provider_error",
+                correlation_id=correlation_id,
+                provider=config.provider_name,
+                model=config.model_name,
+                duration_ms=(time.monotonic() - started) * 1000.0,
+                attempt=attempt + 1,
+                error_category="timeout",
+                timeout_type="total_deadline",
+            )
+            raise
+        except requests.Timeout as error:
+            emit_ai_diagnostic(
+                "ai_provider_error",
+                correlation_id=correlation_id,
+                provider=config.provider_name,
+                model=config.model_name,
+                duration_ms=(time.monotonic() - started) * 1000.0,
+                attempt=attempt + 1,
+                error_category="timeout",
+                timeout_type="read",
+            )
+            delay = min(0.5 * (2 ** attempt), MAX_RETRY_BACKOFF_SECONDS)
+            if _can_retry(attempt, delay):
+                do_sleep(delay)
+                continue
+            raise AIProviderTimeout("AI provider read timed out.") from error
+        except requests.RequestException as error:
+            emit_ai_diagnostic(
+                "ai_provider_error",
+                correlation_id=correlation_id,
+                provider=config.provider_name,
+                model=config.model_name,
+                duration_ms=(time.monotonic() - started) * 1000.0,
+                attempt=attempt + 1,
+                error_category=type(error).__name__,
+            )
+            raise AIProviderUnavailable("AI provider request failed.") from error
+
         duration_ms = (time.monotonic() - started) * 1000.0
         status_code = int(getattr(response, "status_code", 0) or 0)
         if 200 <= status_code < 300:
@@ -358,6 +537,8 @@ def post_gemini_generate_content(
         delay = _retry_delay_from_response(response, attempt)
         if retryable and _can_retry(attempt, delay):
             do_sleep(delay)
+            if time.monotonic() >= deadline:
+                raise AIProviderTimeout("AI provider exceeded total timeout deadline.")
             continue
         if error_category == "quota_exhausted":
             raise AIProviderQuotaExhausted("AI provider quota exhausted.")

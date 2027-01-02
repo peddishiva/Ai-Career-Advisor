@@ -1,10 +1,15 @@
 """P0 regression tests for Gemini 3+ compatibility, diagnostics, retries, and privacy."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -25,6 +30,8 @@ from ai.provider import (
     AIProviderTimeout,
     AIProviderUnavailable,
     GeminiProvider,
+    _retry_delay_from_response,
+    post_gemini_generate_content,
 )
 from config.ai_config import AIProviderConfig, build_gemini_generation_config, load_ai_config
 from routes import jobs as jobs_route
@@ -463,6 +470,144 @@ class TestP0GeminiRemediation(unittest.TestCase):
         self.assertEqual((5.0, 25.0), seen_timeouts[0])
         self.assertLessEqual(seen_timeouts[1][1], 14.6)
         self.assertLessEqual(clock[0] - 200.0, 50.0)
+
+    def test_200_response_after_deadline_is_rejected(self):
+        cfg = AIProviderConfig(
+            enabled=True,
+            provider_name="gemini",
+            model_name="gemini-3.8-flash",
+            timeout_seconds=25.0,
+            connect_timeout_seconds=5.0,
+            total_timeout_seconds=10.0,
+            retry_limit=1,
+            api_key_env_var="P0_TEST_GEMINI_KEY",
+            provider_url="https://example.invalid/v1beta/models/{model}:generateContent",
+            thinking_level="low",
+        )
+        clock = [100.0]
+        closed = [False]
+
+        def slow_200(*_args, **_kwargs):
+            clock[0] += 15.0  # Exceeds total_timeout_seconds=10.0
+            resp = _mock_http(200, {"candidates": []})
+            resp.close.side_effect = lambda: closed.__setitem__(0, True)
+            return resp
+
+        self.handler.records.clear()
+        with patch.dict(os.environ, {"P0_TEST_GEMINI_KEY": self.secret_key}, clear=False), patch(
+            "ai.provider.time.monotonic", side_effect=lambda: clock[0]
+        ):
+            with self.assertRaises(AIProviderTimeout):
+                post_gemini_generate_content({}, cfg, post_fn=slow_200)
+        self.assertTrue(closed[0])
+        self.assertTrue(any('"timeout_type":"total_deadline"' in r for r in self.handler.records))
+
+    def test_slow_streaming_body_is_aborted_at_total_deadline(self):
+        class _SlowStreamHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                try:
+                    for _ in range(12):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(0.15)
+                    self.wfile.write(b'{"candidates":[]}')
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+
+            def log_message(self, format, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _SlowStreamHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            cfg = AIProviderConfig(
+                enabled=True,
+                provider_name="gemini",
+                model_name="gemini-3.8-flash",
+                timeout_seconds=5.0,
+                connect_timeout_seconds=2.0,
+                total_timeout_seconds=0.55,
+                retry_limit=0,
+                api_key_env_var="P0_TEST_GEMINI_KEY",
+                provider_url=f"http://127.0.0.1:{port}/{{model}}",
+                thinking_level="low",
+            )
+            t0 = time.monotonic()
+            with patch.dict(os.environ, {"P0_TEST_GEMINI_KEY": self.secret_key}, clear=False):
+                with self.assertRaises(AIProviderTimeout):
+                    post_gemini_generate_content({"contents": []}, cfg)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.35, f"Slow stream should abort near 0.55s, took {elapsed:.2f}s")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_retry_after_is_respected_and_skips_when_exceeding_budget(self):
+        # Valid delay-seconds (case-insensitive) must NOT be shortened to 2.0s
+        self.assertEqual(15.0, _retry_delay_from_response(_mock_http(429, headers={"Retry-After": "15"}), 0))
+        self.assertEqual(12.5, _retry_delay_from_response(_mock_http(429, headers={"retry-after": "12.5"}), 0))
+
+        # Invalid/NaN Retry-After falls back safely to capped exponential backoff
+        self.assertEqual(0.5, _retry_delay_from_response(_mock_http(429, headers={"Retry-After": "not-a-number"}), 0))
+        self.assertEqual(0.5, _retry_delay_from_response(_mock_http(429, headers={"Retry-After": "NaN"}), 0))
+
+        # HTTP-date Retry-After is parsed accurately (never shortened to 2.0s)
+        future_date = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=18), usegmt=True)
+        parsed_date_delay = _retry_delay_from_response(_mock_http(429, headers={"Retry-After": future_date}), 0)
+        self.assertGreater(parsed_date_delay, 10.0)
+        self.assertLessEqual(parsed_date_delay, 20.0)
+
+        # Retry-After: 15 within 50s budget sleeps the FULL 15.0s and succeeds on retry
+        ok_body = {
+            "candidates": [
+                {
+                    "finishReason": "STOP",
+                    "content": {"parts": [{"text": json.dumps({"status": "complete", "summary": "OK"})}]},
+                }
+            ]
+        }
+        sleeps: list[float] = []
+        calls = [0]
+        r429_15 = _mock_http(
+            429,
+            {"error": {"status": "RESOURCE_EXHAUSTED", "message": "Too many requests per minute"}},
+            {"Retry-After": "15"},
+        )
+
+        def flaky_15(*_args, **_kwargs):
+            calls[0] += 1
+            return r429_15 if calls[0] == 1 else _mock_http(200, ok_body)
+
+        with patch.dict(os.environ, {"P0_TEST_GEMINI_KEY": self.secret_key}, clear=False):
+            res = post_gemini_generate_content({}, self.config, post_fn=flaky_15, sleep_fn=sleeps.append)
+        self.assertEqual(200, res.status_code)
+        self.assertEqual([15.0], sleeps)
+
+        # Retry-After: 60 (> 50s total budget) must NOT be shortened and must skip retry
+        sleeps.clear()
+        calls[0] = 0
+        r429_60 = _mock_http(
+            429,
+            {"error": {"status": "RESOURCE_EXHAUSTED", "message": "Too many requests per minute"}},
+            {"Retry-After": "60"},
+        )
+
+        def always_60(*_args, **_kwargs):
+            calls[0] += 1
+            return r429_60
+
+        with patch.dict(os.environ, {"P0_TEST_GEMINI_KEY": self.secret_key}, clear=False):
+            with self.assertRaises(AIProviderRateLimited):
+                post_gemini_generate_content({}, self.config, post_fn=always_60, sleep_fn=sleeps.append)
+        self.assertEqual(1, calls[0])
+        self.assertEqual([], sleeps)
 
 
 if __name__ == "__main__":
