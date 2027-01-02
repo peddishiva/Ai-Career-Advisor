@@ -314,10 +314,11 @@ class AIContextBuilder:
     def _safe_resume_analysis(self, analysis: Mapping[str, Any]) -> Dict[str, Any]:
         overall = analysis.get("overall_insights") or {}
         metrics = analysis.get("metrics") or {}
-        candidate_info = {"candidate_label": REDACTED_CANDIDATE_LABEL}
+        raw_candidate_info = analysis.get("candidate_info") or {}
+        candidate_info: Dict[str, Any] = {"candidate_label": REDACTED_CANDIDATE_LABEL}
         candidate_info.update(
             {
-                key: (analysis.get("candidate_info") or {}).get(key)
+                key: raw_candidate_info.get(key)
                 for key in ("skills_count", "experience_count", "education_count", "projects_count")
             }
         )

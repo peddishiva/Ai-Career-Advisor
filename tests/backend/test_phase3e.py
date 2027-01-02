@@ -42,7 +42,7 @@ class TestPhase3ESecurity(unittest.TestCase):
             valid = Path(temp_dir) / "valid.docx"
             document = Document()
             document.add_paragraph("Candidate resume")
-            document.save(valid)
+            document.save(str(valid))
             validate_document_content(valid, ".docx")
 
     def test_docx_archive_paths_and_macros_are_rejected(self):
@@ -121,7 +121,11 @@ class TestPhase3ESecurity(unittest.TestCase):
         self.assertNotIn("key=", post.call_args.args[0])
         self.assertIn(config.model_name, post.call_args.args[0])
         self.assertEqual("do-not-log", post.call_args.kwargs["headers"]["x-goog-api-key"])
-        self.assertLessEqual(post.call_args.kwargs["timeout"], 15.0)
+        timeout_arg = post.call_args.kwargs["timeout"]
+        self.assertIsInstance(timeout_arg, tuple)
+        self.assertEqual(2, len(timeout_arg))
+        self.assertLessEqual(timeout_arg[0], 15.0)
+        self.assertLessEqual(timeout_arg[1], 60.0)
 
     def test_job_recommendations_use_configured_model_and_provider_url(self):
         config = AIProviderConfig(
@@ -153,9 +157,10 @@ class TestPhase3ESecurity(unittest.TestCase):
         with patch.dict(os.environ, {"AI_ENABLED": "false", "GEMINI_API_KEY": "placeholder"}, clear=False):
             response = asyncio.run(jobs_route.get_job_recommendations())
         self.assertEqual(503, response.status_code)
-        body = json.loads(response.body.decode("utf-8"))
+        raw_body = bytes(response.body).decode("utf-8")
+        body = json.loads(raw_body)
         self.assertEqual("ai_unavailable", body["error"])
-        self.assertNotIn("placeholder", response.body.decode("utf-8"))
+        self.assertNotIn("placeholder", raw_body)
 
     def test_request_guard_is_scoped_and_non_persistent(self):
         guard = AIRequestGuard(cooldown_seconds=60)

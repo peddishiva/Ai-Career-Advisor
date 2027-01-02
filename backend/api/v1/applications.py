@@ -347,7 +347,7 @@ def list_applications(
     normalized_status = _normalize_optional_text(status_filter)
     if normalized_status and normalized_status not in ALLOWED_APPLICATION_STATUSES:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"Unsupported application status '{normalized_status}'.",
         )
     try:
@@ -601,28 +601,36 @@ def generate_application_ai(
         task = payload.task if payload else AITaskType.JDXR_MATCH_EXPLANATION
         override_resume_id = payload.resume_id if payload else None
 
-        if application_service.ai_enrichment_service.orchestrator.enabled and not ai_request_guard.allow(
-            "authenticated_application",
-            f"{current_user.user_id}:{record.id}",
-            task.value,
-            "",
-        ):
-            return JSONResponse(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                content={
-                    "success": False,
-                    "error": "ai_request_cooldown",
-                    "message": "Please wait before requesting AI insights again.",
-                },
+        from contextlib import nullcontext
+        guard_ctx = (
+            ai_request_guard.guard(
+                "authenticated_application",
+                f"{current_user.user_id}:{record.id}",
+                task.value,
+                "",
             )
-
-        result = application_service.run_grounded_ai(
-            db,
-            user_id=current_user.user_id,
-            application=record,
-            task=task,
-            override_resume_id=override_resume_id,
+            if application_service.ai_enrichment_service.orchestrator.enabled
+            else nullcontext((True, 0))
         )
+        with guard_ctx as (allowed, retry_after):
+            if not allowed:
+                return JSONResponse(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    headers={"Retry-After": str(retry_after)},
+                    content={
+                        "success": False,
+                        "error": "ai_request_cooldown",
+                        "message": "Please wait before requesting AI insights again.",
+                    },
+                )
+
+            result = application_service.run_grounded_ai(
+                db,
+                user_id=current_user.user_id,
+                application=record,
+                task=task,
+                override_resume_id=override_resume_id,
+            )
         db.commit()
         return JSONResponse(
             status_code=status.HTTP_200_OK,

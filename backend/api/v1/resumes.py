@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import logging
 from pathlib import Path
+import re
 import tempfile
 from typing import Annotated
 import uuid
@@ -45,6 +46,14 @@ from services.storage_service import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_UUID_PATTERN = re.compile(
+    r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
+)
+
+
+def _require_valid_resume_id(resume_id: str) -> None:
+    if not _UUID_PATTERN.fullmatch(resume_id or ""):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
 resume_repository = ResumeRepository()
 parser = ResumeParser()
 analyzer = AnalysisService()
@@ -157,7 +166,7 @@ async def upload_resume(
         validation = resume_validator.validate_text(extracted_text)
         if not validation.get("valid"):
             return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content={
                     "success": False,
                     "error": "resume_validation_failed",
@@ -288,6 +297,7 @@ def get_resume(
     db: Session = Depends(get_db),
 ) -> ResumeDetailResponse:
     """Retrieve resume metadata and persisted analysis for the verified owner."""
+    _require_valid_resume_id(resume_id)
     resume = resume_repository.get_by_id(db, resume_id=resume_id, user_id=current_user.user_id)
     if resume is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
@@ -315,6 +325,7 @@ def download_resume(
     storage_service: StorageService = Depends(get_storage_service),
 ):
     """Retrieve a scoped, short-lived download URL for the verified owner's resume document."""
+    _require_valid_resume_id(resume_id)
     resume = resume_repository.get_by_id(db, resume_id=resume_id, user_id=current_user.user_id)
     if resume is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
@@ -350,6 +361,7 @@ def delete_resume(
     storage_service: StorageService = Depends(get_storage_service),
 ):
     """Delete the verified owner's resume, cascading analysis record, and stored object."""
+    _require_valid_resume_id(resume_id)
     resume = resume_repository.get_by_id(db, resume_id=resume_id, user_id=current_user.user_id)
     if resume is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
@@ -393,8 +405,12 @@ def delete_resume(
         try:
             resume_repository.record_cleanup_failure(db, job_id=cleanup_job.id, error_message=str(exc))
             db.commit()
-        except Exception:
-            pass
+        except Exception as cleanup_exc:
+            logger.warning(
+                "Failed to persist storage cleanup failure for resume_id=%s (%s)",
+                resume_id,
+                type(cleanup_exc).__name__,
+            )
 
     return {
         "success": True,
@@ -409,6 +425,7 @@ def activate_resume(
     db: Session = Depends(get_db),
 ) -> ResumeSummaryResponse:
     """Safely switch the active resume for the authenticated user."""
+    _require_valid_resume_id(resume_id)
     resume = resume_repository.set_active_resume(db, resume_id=resume_id, user_id=current_user.user_id)
     if resume is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
@@ -426,6 +443,7 @@ def generate_resume_ai(
     db: Session = Depends(get_db),
 ):
     """Generate explicit, grounded AI career guidance for an authenticated owner's resume."""
+    _require_valid_resume_id(resume_id)
     resume = resume_repository.get_by_id(db, resume_id=resume_id, user_id=current_user.user_id)
     if resume is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
@@ -438,41 +456,53 @@ def generate_resume_ai(
     task = request.task if request else AITaskType.RESUME_CAREER_GUIDANCE
     target_jd = request.target_job_description if request else None
 
-    # Enforce request throttling/cooldown per (user, resume, task)
-    if ai_enrichment_service.orchestrator.enabled and not ai_request_guard.allow(
-        "authenticated_resume", f"{current_user.user_id}:{resume.id}", task.value, ""
-    ):
+    # Validate task before acquiring cooldown slot so invalid requests don't throttle.
+    if target_jd and target_jd.strip():
+        active_task = task if task in JDXR_TASKS else AITaskType.JDXR_GAP_EXPLANATION
+    elif task not in RESUME_TASKS:
         return JSONResponse(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={
                 "success": False,
-                "error": "ai_request_cooldown",
-                "message": "Please wait before requesting AI guidance again.",
+                "error": "unsupported_ai_task",
+                "message": "This AI task is not supported for Resume Analysis.",
             },
         )
+    else:
+        active_task = task
+
+    from contextlib import nullcontext
+    guard_ctx = (
+        ai_request_guard.guard("authenticated_resume", f"{current_user.user_id}:{resume.id}", active_task.value, "")
+        if ai_enrichment_service.orchestrator.enabled
+        else nullcontext((True, 0))
+    )
 
     try:
-        if target_jd and target_jd.strip():
-            active_task = task if task in JDXR_TASKS else AITaskType.JDXR_GAP_EXPLANATION
-            result = ai_enrichment_service.enrich_stored_resume_with_target_jd(
-                resume.id,
-                analysis.analysis_data,
-                target_jd.strip(),
-                active_task,
-            )
-        else:
-            if task not in RESUME_TASKS:
-                raise AIEnrichmentError(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    "unsupported_ai_task",
-                    "This AI task is not supported for Resume Analysis.",
+        with guard_ctx as (allowed, retry_after):
+            if not allowed:
+                return JSONResponse(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    headers={"Retry-After": str(retry_after)},
+                    content={
+                        "success": False,
+                        "error": "ai_request_cooldown",
+                        "message": "Please wait before requesting AI guidance again.",
+                    },
                 )
-            active_task = task
-            result = ai_enrichment_service.enrich_stored_resume(
-                resume.id,
-                analysis.analysis_data,
-                active_task,
-            )
+            if target_jd and target_jd.strip():
+                result = ai_enrichment_service.enrich_stored_resume_with_target_jd(
+                    resume.id,
+                    analysis.analysis_data,
+                    target_jd.strip(),
+                    active_task,
+                )
+            else:
+                result = ai_enrichment_service.enrich_stored_resume(
+                    resume.id,
+                    analysis.analysis_data,
+                    active_task,
+                )
 
         # Persist completed guidance into analysis record for verified owner
         if result.ai_status == AIResponseStatus.COMPLETE and result.ai is not None:
@@ -515,6 +545,7 @@ def generate_resume_improvements(
     db: Session = Depends(get_db),
 ):
     """Generate explicit, evidence-backed resume improvement recommendations for the verified owner."""
+    _require_valid_resume_id(resume_id)
     resume = resume_repository.get_by_id(db, resume_id=resume_id, user_id=current_user.user_id)
     if resume is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")
@@ -525,35 +556,48 @@ def generate_resume_improvements(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume analysis not found.")
 
     target_jd = request.target_job_description if request else None
+    active_task = (
+        AITaskType.JDXR_RESUME_IMPROVEMENT
+        if (target_jd and target_jd.strip())
+        else AITaskType.RESUME_IMPROVEMENT
+    )
 
-    if ai_enrichment_service.orchestrator.enabled and not ai_request_guard.allow(
-        "authenticated_resume",
-        f"{current_user.user_id}:{resume.id}",
-        AITaskType.RESUME_IMPROVEMENT.value,
-        "",
-    ):
-        return JSONResponse(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            content={
-                "success": False,
-                "error": "ai_request_cooldown",
-                "message": "Please wait before requesting resume improvements again.",
-            },
+    from contextlib import nullcontext
+    guard_ctx = (
+        ai_request_guard.guard(
+            "authenticated_resume",
+            f"{current_user.user_id}:{resume.id}",
+            active_task.value,
+            "",
         )
+        if ai_enrichment_service.orchestrator.enabled
+        else nullcontext((True, 0))
+    )
 
     try:
-        if target_jd and target_jd.strip():
-            result = ai_enrichment_service.enrich_stored_resume_with_target_jd(
-                resume.id,
-                analysis.analysis_data,
-                target_jd.strip(),
-                AITaskType.JDXR_RESUME_IMPROVEMENT,
-            )
-        else:
-            result = ai_enrichment_service.enrich_stored_resume_improvements(
-                resume.id,
-                analysis.analysis_data,
-            )
+        with guard_ctx as (allowed, retry_after):
+            if not allowed:
+                return JSONResponse(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    headers={"Retry-After": str(retry_after)},
+                    content={
+                        "success": False,
+                        "error": "ai_request_cooldown",
+                        "message": "Please wait before requesting resume improvements again.",
+                    },
+                )
+            if target_jd and target_jd.strip():
+                result = ai_enrichment_service.enrich_stored_resume_with_target_jd(
+                    resume.id,
+                    analysis.analysis_data,
+                    target_jd.strip(),
+                    AITaskType.JDXR_RESUME_IMPROVEMENT,
+                )
+            else:
+                result = ai_enrichment_service.enrich_stored_resume_improvements(
+                    resume.id,
+                    analysis.analysis_data,
+                )
 
         # Persist completed improvements
         if result.ai_status == AIResponseStatus.COMPLETE and result.ai is not None:
@@ -596,6 +640,7 @@ def get_resume_ai(
     db: Session = Depends(get_db),
 ):
     """Retrieve persisted AI guidance and improvements for an authenticated owner's resume."""
+    _require_valid_resume_id(resume_id)
     resume = resume_repository.get_by_id(db, resume_id=resume_id, user_id=current_user.user_id)
     if resume is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resume not found.")

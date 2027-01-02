@@ -1,5 +1,15 @@
 import { supabase } from '@/lib/supabase';
-import { ApiConfigError, extractApiErrorMessage, resolveApiBaseUrl } from '@/lib/api/api-config';
+import {
+  ApiConfigError,
+  RequestCancelledError,
+  RequestTimeoutError,
+  STANDARD_API_TIMEOUT_MS,
+  extractApiErrorMessage,
+  fetchJsonWithTimeout,
+  resolveApiBaseUrl,
+} from '@/lib/api/api-config';
+
+export const DEFAULT_API_TIMEOUT_MS = STANDARD_API_TIMEOUT_MS;
 
 export class ApiError extends Error {
   status: number;
@@ -11,7 +21,14 @@ export class ApiError extends Error {
   }
 }
 
-export async function authenticatedApiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+export interface ApiRequestOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
+export async function authenticatedApiRequest<T>(
+  path: string,
+  init: ApiRequestOptions = {}
+): Promise<T> {
   if (!supabase) {
     throw new ApiError(503, 'Authentication is not configured for this environment.');
   }
@@ -37,14 +54,36 @@ export async function authenticatedApiRequest<T>(path: string, init: RequestInit
     throw new ApiError(401, 'Please sign in to continue.');
   }
 
-  const headers = new Headers(init.headers);
+  const { timeoutMs = DEFAULT_API_TIMEOUT_MS, signal: externalSignal, ...fetchInit } = init;
+  const headers = new Headers(fetchInit.headers);
   headers.set('Authorization', `Bearer ${accessToken}`);
-  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+  if (fetchInit.body && !(fetchInit.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(`${apiUrl}${path}`, { ...init, headers });
-  const payload = await response.json().catch(() => ({}));
+  let response: Response;
+  let payload: unknown;
+  try {
+    const result = await fetchJsonWithTimeout<unknown>(`${apiUrl}${path}`, {
+      ...fetchInit,
+      headers,
+      signal: externalSignal,
+      timeoutMs,
+    });
+    response = result.response;
+    payload = result.data ?? {};
+  } catch (err) {
+    if (err instanceof RequestTimeoutError) {
+      throw new ApiError(504, err.message);
+    }
+    if (err instanceof RequestCancelledError) {
+      throw new ApiError(499, err.message);
+    }
+    throw new ApiError(
+      0,
+      'Unable to reach the server. Please check your connection and try again.'
+    );
+  }
 
   if (!response.ok) {
     if (response.status === 401) {

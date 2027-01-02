@@ -174,7 +174,8 @@ def verify_backup_files(json_path: Path) -> tuple[bool, list[str]]:
         if key not in payload or not isinstance(payload[key], list):
             issues.append(f"Missing or invalid section: {key}")
 
-    rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    raw_rows = payload.get("rows")
+    rows: list[Any] = raw_rows if isinstance(raw_rows, list) else []
     if payload.get("row_count") != len(rows):
         issues.append(f"row_count={payload.get('row_count')} does not match len(rows)={len(rows)}")
 

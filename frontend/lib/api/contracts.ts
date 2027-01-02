@@ -7,7 +7,27 @@
  * - backend/routes/jdxr.py & backend/services/jdxr_session_service.py (JDxR session API)
  */
 
-import type { JobMatchAnalysis } from '@/components/job-match-panel';
+export interface JobMatchAnalysis {
+  overall_score: number;
+  match_percentage?: number;
+  skill_match_score?: number;
+  semantic_similarity?: number;
+  experience_match_score?: number;
+  matched_skills?: string[];
+  missing_skills?: string[];
+  strengths?: string[];
+  gaps?: string[];
+  recommendations?: string[];
+  summary?: string;
+  job_title?: string;
+  score_breakdown?: {
+    required_skills?: number;
+    preferred_skills?: number;
+    semantic_similarity?: number;
+    experience?: number;
+    [key: string]: number | undefined;
+  };
+}
 
 export interface ResumeSummaryRecord {
   id: string;

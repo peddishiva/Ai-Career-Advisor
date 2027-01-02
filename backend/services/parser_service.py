@@ -67,18 +67,18 @@ class ResumeParser:
     
     def extract_text(self, file_path: str) -> str:
         """Extract text from a supported resume file without parsing it."""
-        file_path = Path(file_path)
-        
-        if not file_path.exists():
-            raise FileNotFoundError(f"File not found: {file_path}")
-            
-        if file_path.suffix.lower() == '.pdf':
-            text = self._extract_pdf_text(file_path)
-        elif file_path.suffix.lower() in ['.docx', '.doc']:
-            text = self._extract_docx_text(file_path)
+        path = Path(file_path)
+
+        if not path.exists():
+            raise FileNotFoundError(f"File not found: {path}")
+
+        if path.suffix.lower() == '.pdf':
+            text = self._extract_pdf_text(path)
+        elif path.suffix.lower() in ['.docx', '.doc']:
+            text = self._extract_docx_text(path)
         else:
-            raise ValueError(f"Unsupported file format: {file_path.suffix}")
-            
+            raise ValueError(f"Unsupported file format: {path.suffix}")
+
         return text
         
     def parse_text(self, text: str) -> Dict[str, Any]:
@@ -106,7 +106,7 @@ class ResumeParser:
     
     def _extract_docx_text(self, file_path: Path) -> str:
         """Extract clean text from DOCX file."""
-        doc = Document(file_path)
+        doc = Document(str(file_path))
         text = "\n".join([paragraph.text for paragraph in doc.paragraphs])
         return text
     

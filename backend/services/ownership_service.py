@@ -20,7 +20,7 @@ def assert_owner(current_user: AuthenticatedUser, resource: Any, owner_field: st
     """Return a resource only after checking its owner field."""
 
     owner_id = getattr(resource, owner_field, None)
-    ensure_user_scope(current_user, owner_id)
+    ensure_user_scope(current_user, "" if owner_id is None else str(owner_id))
     return resource
 
 

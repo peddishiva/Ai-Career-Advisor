@@ -20,7 +20,13 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { StatusBanner } from '@/components/ui/status-banner';
 import { useAuth } from '@/lib/auth/auth-context';
 import { ApiError, authenticatedApiRequest } from '@/lib/api/api-client';
-import { extractApiErrorMessage, resolveApiBaseUrl } from '@/lib/api/api-config';
+import {
+  AI_API_TIMEOUT_MS,
+  RequestCancelledError,
+  extractApiErrorMessage,
+  fetchJsonWithTimeout,
+  resolveApiBaseUrl,
+} from '@/lib/api/api-config';
 import {
   buildAnonymousAiGuidanceRequest,
   buildAnonymousAiImprovementsUrl,
@@ -169,8 +175,21 @@ export default function AnalysisPage() {
     };
   }, [authLoading, user]);
 
+  const guidanceControllerRef = React.useRef<AbortController | null>(null);
+  const improvementsControllerRef = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      guidanceControllerRef.current?.abort();
+      improvementsControllerRef.current?.abort();
+    };
+  }, []);
+
   async function requestAiGuidance() {
     if (!analysis || guidanceLoading) return;
+    guidanceControllerRef.current?.abort();
+    const controller = new AbortController();
+    guidanceControllerRef.current = controller;
     setGuidanceLoading(true);
     setGuidanceError(null);
 
@@ -188,6 +207,8 @@ export default function AnalysisPage() {
           {
             method: 'POST',
             body: JSON.stringify(bodyPayload),
+            timeoutMs: AI_API_TIMEOUT_MS,
+            signal: controller.signal,
           }
         );
       } else {
@@ -201,13 +222,14 @@ export default function AnalysisPage() {
         }
         const apiUrl = resolveApiBaseUrl();
         const request = buildAnonymousAiGuidanceRequest(apiUrl, fileId);
-        const response = await fetch(request.url, {
+        const { response, data: payload } = await fetchJsonWithTimeout<unknown>(request.url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(request.body),
+          timeoutMs: AI_API_TIMEOUT_MS,
+          signal: controller.signal,
         });
 
-        const payload = await response.json().catch(() => null);
         if (!response.ok) {
           throw new Error(
             extractApiErrorMessage(payload, 'AI career guidance is currently unavailable.')
@@ -216,18 +238,33 @@ export default function AnalysisPage() {
         rawPayload = payload;
       }
 
-      setGuidanceResult(normalizeAiGuidanceResponse(rawPayload));
+      if (!controller.signal.aborted) {
+        setGuidanceResult(normalizeAiGuidanceResponse(rawPayload));
+      }
     } catch (error) {
+      if (
+        error instanceof RequestCancelledError ||
+        (error instanceof ApiError && error.status === 499) ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       setGuidanceError(
         error instanceof Error ? error.message : 'Unable to generate AI career guidance.'
       );
     } finally {
-      setGuidanceLoading(false);
+      if (guidanceControllerRef.current === controller) {
+        guidanceControllerRef.current = null;
+        setGuidanceLoading(false);
+      }
     }
   }
 
   async function requestAiImprovements() {
     if (!analysis || improvementsLoading) return;
+    improvementsControllerRef.current?.abort();
+    const controller = new AbortController();
+    improvementsControllerRef.current = controller;
     setImprovementsLoading(true);
     setImprovementsError(null);
 
@@ -245,6 +282,8 @@ export default function AnalysisPage() {
           {
             method: 'POST',
             body: JSON.stringify(bodyPayload),
+            timeoutMs: AI_API_TIMEOUT_MS,
+            signal: controller.signal,
           }
         );
       } else {
@@ -258,11 +297,12 @@ export default function AnalysisPage() {
         }
         const apiUrl = resolveApiBaseUrl();
         const url = buildAnonymousAiImprovementsUrl(apiUrl, fileId);
-        const response = await fetch(url, {
+        const { response, data: payload } = await fetchJsonWithTimeout<unknown>(url, {
           method: 'POST',
+          timeoutMs: AI_API_TIMEOUT_MS,
+          signal: controller.signal,
         });
 
-        const payload = await response.json().catch(() => null);
         if (!response.ok) {
           throw new Error(
             extractApiErrorMessage(
@@ -274,13 +314,25 @@ export default function AnalysisPage() {
         rawPayload = payload;
       }
 
-      setImprovementsResult(normalizeAiImprovementsResponse(rawPayload));
+      if (!controller.signal.aborted) {
+        setImprovementsResult(normalizeAiImprovementsResponse(rawPayload));
+      }
     } catch (error) {
+      if (
+        error instanceof RequestCancelledError ||
+        (error instanceof ApiError && error.status === 499) ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       setImprovementsError(
         error instanceof Error ? error.message : 'Unable to generate resume improvements.'
       );
     } finally {
-      setImprovementsLoading(false);
+      if (improvementsControllerRef.current === controller) {
+        improvementsControllerRef.current = null;
+        setImprovementsLoading(false);
+      }
     }
   }
 

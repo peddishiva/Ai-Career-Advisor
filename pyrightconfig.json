@@ -1,0 +1,38 @@
+{
+  "pythonVersion": "3.13",
+  "extraPaths": [
+    "backend",
+    "scripts",
+    "tests/backend"
+  ],
+  "exclude": [
+    "**/node_modules",
+    "**/.next",
+    "**/__pycache__",
+    "backups",
+    "uploads"
+  ],
+  "executionEnvironments": [
+    {
+      "root": "backend",
+      "extraPaths": [
+        "backend"
+      ]
+    },
+    {
+      "root": "tests/backend",
+      "extraPaths": [
+        "backend",
+        "scripts",
+        "tests/backend"
+      ]
+    },
+    {
+      "root": "scripts",
+      "extraPaths": [
+        "backend",
+        "scripts"
+      ]
+    }
+  ]
+}

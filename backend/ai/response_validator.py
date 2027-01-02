@@ -23,6 +23,7 @@ class GroundingValidator(Protocol):
         self, claim: str, evidence_reference_ids: Sequence[str], context: AIContext
     ) -> bool:
         """Return whether a claim is linked to registered evidence."""
+        ...
 
 
 class EvidenceGroundingValidator:

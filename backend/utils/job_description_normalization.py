@@ -3,7 +3,7 @@ Normalization helpers for deterministic job description parsing.
 """
 
 import re
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Tuple
 
 
 def strip_list_prefix(line: str) -> str:
@@ -35,7 +35,7 @@ def heading_key(text: str) -> str:
 
 def canonical_jd_section(
     line: str,
-    section_aliases: Dict[str, Iterable[str]],
+    section_aliases: Mapping[str, Iterable[str]],
 ) -> Tuple[Optional[str], str]:
     """
     Return the canonical JD section and inline content for a section header line.

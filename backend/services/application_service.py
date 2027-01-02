@@ -123,8 +123,10 @@ def extract_match_summary(match_result: Mapping[str, Any]) -> tuple[int | None, 
     raw_readiness = match_result.get("readiness")
     readiness = str(raw_readiness)[:40] if isinstance(raw_readiness, str) and raw_readiness.strip() else None
 
-    required = match_result.get("required_skills") if isinstance(match_result.get("required_skills"), Mapping) else {}
-    preferred = match_result.get("preferred_skills") if isinstance(match_result.get("preferred_skills"), Mapping) else {}
+    raw_required = match_result.get("required_skills")
+    raw_preferred = match_result.get("preferred_skills")
+    required: Mapping[str, Any] = raw_required if isinstance(raw_required, Mapping) else {}
+    preferred: Mapping[str, Any] = raw_preferred if isinstance(raw_preferred, Mapping) else {}
 
     matched = _extract_skill_labels(
         [*(required.get("matched") or []), *(preferred.get("matched") or []), *(match_result.get("matched_skills") or [])]

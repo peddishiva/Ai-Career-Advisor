@@ -25,7 +25,13 @@ import { StatusBanner } from '@/components/ui/status-banner';
 import { useToast } from '@/components/ui/use-toast';
 import { useAuth } from '@/lib/auth/auth-context';
 import { ApiError, authenticatedApiRequest } from '@/lib/api/api-client';
-import { extractApiErrorMessage, resolveApiBaseUrl } from '@/lib/api/api-config';
+import {
+  AI_API_TIMEOUT_MS,
+  RequestCancelledError,
+  extractApiErrorMessage,
+  fetchJsonWithTimeout,
+  resolveApiBaseUrl,
+} from '@/lib/api/api-config';
 import {
   findDuplicateApplication,
   type JobApplicationCreatePayload,
@@ -119,7 +125,9 @@ function JobRecommendationsInner() {
   const [trackedApps, setTrackedApps] = React.useState<
     Array<Pick<JobApplicationSummary, 'id' | 'company' | 'job_title'>>
   >([]);
+  const [trackedTotal, setTrackedTotal] = React.useState<number>(0);
   const [trackingJobId, setTrackingJobId] = React.useState<string | null>(null);
+  const fetchControllerRef = React.useRef<AbortController | null>(null);
 
   const [selectedJob, setSelectedJob] = React.useState<JobListing | null>(null);
   const [alertModalOpen, setAlertModalOpen] = React.useState(false);
@@ -133,6 +141,7 @@ function JobRecommendationsInner() {
       .then((res) => {
         if (!active) return;
         const items = Array.isArray(res.items) ? res.items : [];
+        setTrackedTotal(typeof res.total === 'number' ? res.total : items.length);
         setTrackedApps(
           items.map((item) => ({
             id: item.id,
@@ -151,29 +160,35 @@ function JobRecommendationsInner() {
 
   const fetchJobs = React.useCallback(async (searchTerm: string) => {
     const trimmed = searchTerm.trim() || 'Software Engineer';
+    fetchControllerRef.current?.abort();
+    const controller = new AbortController();
+    fetchControllerRef.current = controller;
+
     setLoading(true);
     setError(null);
     setActiveQuery(trimmed);
 
     try {
       const apiUrl = resolveApiBaseUrl();
-      const response = await fetch(
-        `${apiUrl}/api/jobs/recommendations?query=${encodeURIComponent(trimmed)}`
+      const { response, data } = await fetchJsonWithTimeout<unknown>(
+        `${apiUrl}/api/jobs/recommendations?query=${encodeURIComponent(trimmed)}`,
+        { signal: controller.signal, timeoutMs: AI_API_TIMEOUT_MS }
       );
 
       if (!response.ok) {
-        const errPayload = await response.json().catch(() => null);
         throw new Error(
           extractApiErrorMessage(
-            errPayload,
+            data,
             'Could not load job recommendations from the backend API.'
           )
         );
       }
 
-      const data = await response.json();
-      setJobs(normalizeJobs(data));
+      if (!controller.signal.aborted) {
+        setJobs(normalizeJobs(data));
+      }
     } catch (err) {
+      if (err instanceof RequestCancelledError || controller.signal.aborted) return;
       setJobs([]);
       setError(
         err instanceof Error
@@ -181,48 +196,48 @@ function JobRecommendationsInner() {
           : 'Unable to reach the job recommendation service right now.'
       );
     } finally {
-      setLoading(false);
+      if (fetchControllerRef.current === controller) {
+        setLoading(false);
+      }
     }
   }, []);
 
   React.useEffect(() => {
     const controller = new AbortController();
+    fetchControllerRef.current = controller;
     const trimmed = initialQuery.trim() || 'Software Engineer';
 
     async function loadInitialJobs() {
       try {
         const apiUrl = resolveApiBaseUrl();
-        const response = await fetch(
+        const { response, data } = await fetchJsonWithTimeout<unknown>(
           `${apiUrl}/api/jobs/recommendations?query=${encodeURIComponent(trimmed)}`,
-          { signal: controller.signal }
+          { signal: controller.signal, timeoutMs: AI_API_TIMEOUT_MS }
         );
 
         if (!response.ok) {
-          const errPayload = await response.json().catch(() => null);
           throw new Error(
             extractApiErrorMessage(
-              errPayload,
+              data,
               'Could not load job recommendations from the backend API.'
             )
           );
         }
 
-        const data = await response.json();
         if (!controller.signal.aborted) {
           setActiveQuery(trimmed);
           setError(null);
           setJobs(normalizeJobs(data));
         }
       } catch (err) {
-        if (!controller.signal.aborted) {
-          setActiveQuery(trimmed);
-          setJobs([]);
-          setError(
-            err instanceof Error
-              ? err.message
-              : 'Unable to reach the job recommendation service right now.'
-          );
-        }
+        if (err instanceof RequestCancelledError || controller.signal.aborted) return;
+        setActiveQuery(trimmed);
+        setJobs([]);
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach the job recommendation service right now.'
+        );
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -263,6 +278,32 @@ function JobRecommendationsInner() {
 
     setTrackingJobId(job.id);
     try {
+      // Beyond the initial 100-record cache, query the server by company across
+      // paginated results so already-tracked applications are not duplicated.
+      if (trackedTotal > trackedApps.length) {
+        let offset = 0;
+        for (let page = 0; page < 5; page += 1) {
+          const searchRes = await authenticatedApiRequest<JobApplicationListResponse>(
+            `/api/v1/applications?search=${encodeURIComponent(job.company.slice(0, 200))}&limit=100&offset=${offset}`
+          );
+          const matches = Array.isArray(searchRes.items) ? searchRes.items : [];
+          const remoteDup = findDuplicateApplication(matches, job.company, job.title);
+          if (remoteDup) {
+            setTrackedApps((prev) => [
+              ...prev,
+              { id: remoteDup.id, company: remoteDup.company, job_title: remoteDup.job_title },
+            ]);
+            toast({
+              title: 'Already tracked',
+              description: `${job.title} at ${job.company} is already in your Application Tracker.`,
+            });
+            return;
+          }
+          offset += matches.length;
+          if (matches.length < 100 || offset >= searchRes.total) break;
+        }
+      }
+
       const safeUrl = getSafeExternalUrl(job.url);
       const payload: JobApplicationCreatePayload = {
         company: job.company.slice(0, 200),
@@ -285,6 +326,7 @@ function JobRecommendationsInner() {
           body: JSON.stringify(payload),
         }
       );
+      setTrackedTotal((prev) => prev + 1);
       setTrackedApps((prev) => [
         ...prev,
         { id: created.id, company: created.company, job_title: created.job_title },
@@ -370,6 +412,7 @@ function JobRecommendationsInner() {
                 <button
                   key={role}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     setQuery(role);
                     setShowSavedOnly(false);
@@ -408,9 +451,11 @@ function JobRecommendationsInner() {
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <p>
           Showing <span className="font-mono font-medium tabular-nums text-foreground">{displayedJobs.length}</span>{' '}
-          {displayedJobs.length === 1 ? 'listing' : 'listings'} for{' '}
+          {displayedJobs.length === 1 ? 'AI-suggested role' : 'AI-suggested roles'} for{' '}
           <span className="font-medium text-foreground">&ldquo;{activeQuery}&rdquo;</span>
           {showSavedOnly ? ' (saved only)' : ''}
+          {' · '}
+          <span className="italic">Not verified live postings; verify before applying.</span>
         </p>
         <p className="font-mono tabular-nums">Saved in session: {savedIds.size}</p>
       </div>
@@ -430,7 +475,10 @@ function JobRecommendationsInner() {
 
       {/* Results List */}
       {loading ? (
-        <div className="space-y-3" aria-busy="true">
+        <div className="space-y-3" aria-busy="true" aria-live="polite">
+          <p className="text-xs text-muted-foreground">
+            Loading AI role suggestions… Free-tier backend instances can take up to 60 seconds to wake up; AI requests time out after 90 seconds.
+          </p>
           {[1, 2, 3].map((idx) => (
             <div key={idx} className="h-32 animate-pulse rounded-2xl border border-border bg-card" />
           ))}

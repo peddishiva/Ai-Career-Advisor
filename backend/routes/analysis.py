@@ -3,6 +3,8 @@ Analysis Route
 Provides analysis data for frontend display
 """
 
+from contextlib import nullcontext
+from anyio import to_thread
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import JSONResponse
 from pathlib import Path
@@ -45,7 +47,7 @@ def public_analysis_payload(analysis: dict) -> dict:
 
 
 @router.get("/analysis")
-async def get_analysis(file_id: str = None):
+async def get_analysis(file_id: str | None = None):
     """
     Get analysis results
 
@@ -86,7 +88,7 @@ async def get_analysis(file_id: str = None):
 
 
 @router.get("/analysis/summary")
-async def get_analysis_summary(file_id: str = None):
+async def get_analysis_summary(file_id: str | None = None):
     """Get a summary for one explicit analysis."""
     if not file_id:
         raise HTTPException(status_code=422, detail="An explicit file_id is required to retrieve an analysis summary.")
@@ -131,14 +133,19 @@ async def generate_analysis_ai(
         task = request.task if request else AITaskType.RESUME_CAREER_GUIDANCE
         if task not in {AITaskType.RESUME_EXPLANATION, AITaskType.RESUME_CAREER_GUIDANCE}:
             raise AIEnrichmentError(422, "unsupported_ai_task", "This AI task is not supported for Resume Analysis.")
-        if ai_enrichment_service.orchestrator.enabled and not ai_request_guard.allow(
-            "resume_analysis", selected_file_id, task.value, ""
-        ):
-            return JSONResponse(
-                status_code=429,
-                content={"success": False, "error": "ai_request_cooldown", "message": "Please wait before requesting AI guidance again."},
-            )
-        result = ai_enrichment_service.enrich_resume(selected_file_id, task)
+        guard_ctx = (
+            ai_request_guard.guard("resume_analysis", selected_file_id, task.value, "")
+            if ai_enrichment_service.orchestrator.enabled
+            else nullcontext((True, 0))
+        )
+        with guard_ctx as (allowed, retry_after):
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                    content={"success": False, "error": "ai_request_cooldown", "message": "Please wait before requesting AI guidance again."},
+                )
+            result = await to_thread.run_sync(ai_enrichment_service.enrich_resume, selected_file_id, task)
         return JSONResponse(status_code=200, content={"success": True, **result.model_dump(mode="json")})
     except AIEnrichmentError as exc:
         return JSONResponse(status_code=exc.status_code, content={"success": False, "error": exc.error, "message": exc.message})
@@ -151,14 +158,19 @@ async def generate_analysis_improvements(file_id: str | None = None):
         raise HTTPException(status_code=422, detail="An explicit resume analysis file_id is required.")
     _safe_analysis_path(file_id)
     try:
-        if ai_enrichment_service.orchestrator.enabled and not ai_request_guard.allow(
-            "resume_analysis", file_id, AITaskType.RESUME_IMPROVEMENT.value, ""
-        ):
-            return JSONResponse(
-                status_code=429,
-                content={"success": False, "error": "ai_request_cooldown", "message": "Please wait before requesting resume improvements again."},
-            )
-        result = ai_enrichment_service.enrich_resume_improvements(file_id)
+        guard_ctx = (
+            ai_request_guard.guard("resume_analysis", file_id, AITaskType.RESUME_IMPROVEMENT.value, "")
+            if ai_enrichment_service.orchestrator.enabled
+            else nullcontext((True, 0))
+        )
+        with guard_ctx as (allowed, retry_after):
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                    content={"success": False, "error": "ai_request_cooldown", "message": "Please wait before requesting resume improvements again."},
+                )
+            result = await to_thread.run_sync(ai_enrichment_service.enrich_resume_improvements, file_id)
         return JSONResponse(status_code=200, content={"success": True, **result.model_dump(mode="json")})
     except AIEnrichmentError as exc:
         return JSONResponse(status_code=exc.status_code, content={"success": False, "error": exc.error, "message": exc.message})
